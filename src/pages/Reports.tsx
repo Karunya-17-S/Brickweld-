@@ -7,7 +7,8 @@ import { can } from "@/lib/perms";
 import { inr, n, qty, fmtDate, todayISO, monthStart, monthEnd, addDays, parseISO, toISO, CATEGORY_LABEL, MODE_LABEL } from "@/lib/format";
 import { downloadCsv } from "@/lib/csv";
 import { Select, Input, MiniField, Loading, Empty, cx } from "@/components/ui";
-import { ProjectSelect, PartySelect, AccountSelect, useProjects, useAccounts, useEmployees, useTeams } from "@/components/pickers";
+import { ProjectSelect, PartySelect, AccountSelect, CategorySelect, useProjects, useAccounts, useEmployees, useTeams } from "@/components/pickers";
+import { gstSplit } from "@/components/gst";
 
 type Key = "pnl" | "daybook" | "account" | "payables" | "receivables" | "wages" | "purchases" | "contractor" | "party" | "expenses" | "attendance" | "materials";
 interface Def { key: Key; label: string; icon: ReactNode; fin: boolean; group: string }
@@ -48,10 +49,14 @@ export function ReportsPage() {
   const [party, setParty] = useState("");
   const [account, setAccount] = useState("");
   const [team, setTeam] = useState("");
+  const [category, setCategory] = useState("");   // expense category id
+  const [ttype, setTtype] = useState("");         // entry type (txn category)
+  const [accType, setAccType] = useState("");     // bank / petty_cash
+  const [detail, setDetail] = useState(false);    // expenses: summary or every entry
   const [csv, setCsv] = useState<{ headers: string[]; rows: (string | number | null)[][] } | null>(null);
   const needsRange = !["receivables", "payables", "contractor"].includes(key);
   const groups = [...new Set(list.map(r => r.group))];
-  const props = { from, to, project, party, account, team, setCsv };
+  const props = { from, to, project, party, account, team, category, ttype, accType, detail, setCsv };
   return (
     <div className="flex min-h-[calc(100vh-56px)]">
       <aside className="no-print w-64 shrink-0 border-r border-slate-200 bg-white py-4">
@@ -81,6 +86,13 @@ export function ReportsPage() {
           {key === "party" && <MiniField label="Supplier / contractor"><PartyPick value={party} onChange={setParty} /></MiniField>}
           {key === "account" && <MiniField label="Account"><AccountSelect className="w-60 py-1.5" value={account} onChange={setAccount} placeholder="Choose account" showBalance={false} /></MiniField>}
           {["wages", "attendance"].includes(key) && <MiniField label="Team"><TeamPick value={team} onChange={setTeam} /></MiniField>}
+          {["daybook", "expenses"].includes(key) && <>
+            <MiniField label="Account type"><Select className="w-36 py-1.5" value={accType} onChange={e => { setAccType(e.target.value); setAccount(""); }}><option value="">Bank & petty</option><option value="bank">Bank only</option><option value="petty_cash">Petty cash only</option></Select></MiniField>
+            <MiniField label="Account"><AccountSelect className="w-56 py-1.5" value={account} onChange={setAccount} placeholder="All accounts" showBalance={false} /></MiniField>
+          </>}
+          {key === "daybook" && <MiniField label="Entry type"><Select className="w-48 py-1.5" value={ttype} onChange={e => setTtype(e.target.value)}><option value="">All types</option>{Object.entries(CATEGORY_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</Select></MiniField>}
+          {(key === "expenses" || (key === "daybook" && (ttype === "" || ttype === "expense"))) && <MiniField label="Expense category"><CategorySelect className="w-60" value={category} onChange={setCategory} emptyLabel="All categories" /></MiniField>}
+          {key === "expenses" && <MiniField label="Show"><Select className="w-40 py-1.5" value={detail ? "d" : "s"} onChange={e => setDetail(e.target.value === "d")}><option value="s">Summary by category</option><option value="d">Every entry</option></Select></MiniField>}
           <div className="flex-1" />
           <button className="btn-secondary" disabled={!csv} onClick={() => csv && downloadCsv(`${key}_${from}_${to}`, csv.headers, csv.rows)}><Download className="h-4 w-4" /> Excel (CSV)</button>
           <button className="btn-secondary" onClick={() => window.print()}><Printer className="h-4 w-4" /> Print / PDF</button>
@@ -123,7 +135,7 @@ function TeamPick({ value, onChange }: { value: string; onChange: (v: string) =>
   return <Select className="w-44 py-1.5" value={value} onChange={e => onChange(e.target.value)}><option value="">All teams</option>{(teams.data ?? []).map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</Select>;
 }
 
-type P = { from: string; to: string; project: string; party: string; account: string; team: string; setCsv: (c: { headers: string[]; rows: (string | number | null)[][] } | null) => void };
+type P = { from: string; to: string; project: string; party: string; account: string; team: string; category: string; ttype: string; accType: string; detail: boolean; setCsv: (c: { headers: string[]; rows: (string | number | null)[][] } | null) => void };
 
 // ---- generic report table -------------------------------------------------
 interface RCol { h: string; v: (r: Row) => string | number | null | undefined; money?: boolean; num?: boolean; total?: boolean; bold?: boolean; cls?: (r: Row) => string | undefined }
@@ -211,8 +223,10 @@ function ReceivablesR({ setCsv }: P) {
       { h: "To receive", v: r => r.receivable, money: true, total: true, bold: true }]} />;
 }
 
-function DayBook({ from, to, project, setCsv }: P) {
-  const list = useList("v_transactions", { gte: { txn_date: from }, lte: { txn_date: to }, eq: { project_id: project || undefined }, order: [{ col: "txn_date" }, { col: "created_at" }] });
+function DayBook({ from, to, project, account, accType, ttype, category, setCsv }: P) {
+  const list = useList("v_transactions", { gte: { txn_date: from }, lte: { txn_date: to },
+    eq: { project_id: project || undefined, account_id: account || undefined, account_type: accType || undefined, category: ttype || undefined, expense_category_id: category || undefined },
+    order: [{ col: "txn_date" }, { col: "created_at" }] });
   if (list.isLoading) return <Loading />;
   const rows = (list.data ?? []).filter(r => !r.is_void);
   return <RTable rows={rows} setCsv={setCsv}
@@ -246,19 +260,24 @@ function AccountStatement({ from, to, account, setCsv }: P) {
   );
 }
 
-function ExpensesR({ from, to, project, setCsv }: P) {
-  const list = useList("v_transactions", { select: "id,expense_category,amount,is_void,project_code,project_name", eq: { category: "expense", project_id: project || undefined }, gte: { txn_date: from }, lte: { txn_date: to } });
+function ExpensesR({ from, to, project, account, accType, category, detail, setCsv }: P) {
+  const list = useList("v_transactions", { select: "id,txn_no,txn_date,expense_category,amount,is_void,project_code,project_name,account_name,description,mode",
+    eq: { category: "expense", project_id: project || undefined, account_id: account || undefined, account_type: accType || undefined, expense_category_id: category || undefined },
+    gte: { txn_date: from }, lte: { txn_date: to }, order: [{ col: "txn_date" }, { col: "created_at" }] });
+  const live = useMemo(() => (list.data ?? []).filter(t => !t.is_void), [list.data]);
   const rows = useMemo(() => {
     const m = new Map<string, Row>();
-    for (const t of list.data ?? []) { if (t.is_void) continue; const k = t.expense_category ?? "Other"; const r = m.get(k) ?? { cat: k, count: 0, amount: 0 }; r.count++; r.amount += n(t.amount); m.set(k, r); }
+    for (const t of live) { const k = t.expense_category ?? "Other"; const r = m.get(k) ?? { cat: k, count: 0, amount: 0 }; r.count++; r.amount += n(t.amount); m.set(k, r); }
     return [...m.values()].sort((a, b) => b.amount - a.amount);
-  }, [list.data]);
+  }, [live]);
   if (list.isLoading) return <Loading />;
+  if (detail) return <RTable rows={live} setCsv={setCsv} empty="No expenses for these filters"
+    cols={[{ h: "Date", v: r => fmtDate(r.txn_date) }, { h: "No.", v: r => r.txn_no }, { h: "Category", v: r => r.expense_category, bold: true }, { h: "Project", v: r => r.project_code },
+      { h: "Paid from", v: r => r.account_name }, { h: "Mode", v: r => MODE_LABEL[r.mode] }, { h: "Description", v: r => r.description }, { h: "Amount", v: r => n(r.amount), money: true, total: true }]} />;
   const total = rows.reduce((s, r) => s + r.amount, 0);
-  return <RTable rows={rows} setCsv={setCsv} cols={[{ h: "Category", v: r => r.cat, bold: true }, { h: "Entries", v: r => r.count, num: true, total: true },
+  return <RTable rows={rows} setCsv={setCsv} empty="No expenses for these filters" cols={[{ h: "Category", v: r => r.cat, bold: true }, { h: "Entries", v: r => r.count, num: true, total: true },
     { h: "Amount", v: r => r.amount, money: true, total: true }, { h: "Share", v: r => total ? `${(r.amount / total * 100).toFixed(1)}%` : "" }]} />;
 }
-
 function Ageing({ project, setCsv }: P) {
   const list = useList("v_bill_balances", { eq: { project_id: project || undefined }, order: [{ col: "bill_date" }] });
   const rows = useMemo(() => {
@@ -308,10 +327,14 @@ function PartyStatement({ from, to, party, setCsv }: P) {
 
 function Purchases({ from, to, project, setCsv }: P) {
   const list = useList("v_bill_balances", { eq: { bill_type: "supplier", project_id: project || undefined }, gte: { bill_date: from }, lte: { bill_date: to }, order: [{ col: "bill_date" }] });
-  if (list.isLoading) return <Loading />;
-  return <RTable rows={(list.data ?? []).filter(b => !b.is_void)} setCsv={setCsv}
+  const types = useList("bills", { select: "id,gst_type", inList: { id: (list.data ?? []).map(b => b.id) }, enabled: !!list.data?.length });
+  if (list.isLoading || types.isLoading) return <Loading />;
+  const t = (id: string) => (types.data ?? []).find(x => x.id === id)?.gst_type ?? "intra";
+  const rows = (list.data ?? []).filter(b => !b.is_void).map(b => ({ ...b, ...gstSplit(n(b.tax_amount), t(b.id)) } as Row));
+  return <RTable rows={rows} setCsv={setCsv}
     cols={[{ h: "Date", v: r => fmtDate(r.bill_date) }, { h: "Bill", v: r => r.bill_no }, { h: "Supplier ref", v: r => r.vendor_ref }, { h: "Supplier", v: r => r.party_name },
-      { h: "Project", v: r => r.project_code }, { h: "GRN", v: r => r.grn_no }, { h: "Taxable", v: r => r.subtotal, money: true, total: true }, { h: "GST", v: r => r.tax_amount, money: true, total: true },
+      { h: "Project", v: r => r.project_code }, { h: "GRN", v: r => r.grn_no }, { h: "Taxable", v: r => r.subtotal, money: true, total: true },
+      { h: "CGST", v: r => r.cgst, money: true, total: true }, { h: "SGST", v: r => r.sgst, money: true, total: true }, { h: "IGST", v: r => r.igst, money: true, total: true },
       { h: "Total", v: r => r.total, money: true, total: true, bold: true }, { h: "Paid", v: r => r.paid, money: true, total: true }, { h: "Balance", v: r => r.balance, money: true, total: true }]} />;
 }
 

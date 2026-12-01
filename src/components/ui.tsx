@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode, type InputHTMLAttributes, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
+import { useEffect, useRef, useState, type ReactNode, type InputHTMLAttributes, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
 import { X, Loader2, Inbox } from "lucide-react";
 import { inr, n } from "@/lib/format";
 
@@ -228,4 +228,56 @@ export function Toolbar({ children }: { children: ReactNode }) {
 
 export function MiniField({ label, children }: { label: string; children: ReactNode }) {
   return <label className="block"><span className="mb-0.5 block text-[11.5px] font-medium uppercase tracking-wide text-ink-400">{label}</span>{children}</label>;
+}
+
+/** Type-to-filter dropdown for long lists (e.g. expense categories). Works like a select:
+ *  click or tab in, type a few letters, ↑/↓ and Enter (or click) to pick, Esc to close. */
+export function SearchSelect({ value, onChange, options, placeholder = "Select…", allowEmpty = true, emptyLabel, className, disabled, ariaLabel }: {
+  value: string; onChange: (v: string) => void; options: { value: string; label: string }[];
+  placeholder?: string; allowEmpty?: boolean; emptyLabel?: string; className?: string; disabled?: boolean; ariaLabel?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [q, setQ] = useState("");
+  const [hi, setHi] = useState(0);
+  const listRef = useRef<HTMLUListElement>(null);
+  const selected = options.find(o => o.value === value);
+  const all = allowEmpty && emptyLabel ? [{ value: "", label: emptyLabel }, ...options] : options;
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const shown = words.length ? all.filter(o => words.every(w => o.label.toLowerCase().includes(w))) : all;
+  useEffect(() => { setHi(0); }, [q, open]);
+  useEffect(() => { listRef.current?.children[hi]?.scrollIntoView({ block: "nearest" }); }, [hi]);
+  const pick = (v: string) => { onChange(v); setOpen(false); setQ(""); };
+  return (
+    <div className={cx("relative", className)} onClick={e => e.preventDefault()}>
+      <input
+        role="combobox" aria-expanded={open} aria-label={ariaLabel} disabled={disabled} autoComplete="off"
+        className="input pr-8"
+        placeholder={open ? "Type to search…" : (selected?.label ?? (value === "" && emptyLabel ? emptyLabel : placeholder))}
+        value={open ? q : (selected?.label ?? (value === "" && emptyLabel ? emptyLabel : ""))}
+        onFocus={() => setOpen(true)}
+        onMouseDown={() => setOpen(true)}
+        onBlur={() => setTimeout(() => { setOpen(false); setQ(""); }, 120)}
+        onChange={e => { setQ(e.target.value); setOpen(true); }}
+        onKeyDown={e => {
+          if (e.key === "ArrowDown") { e.preventDefault(); setOpen(true); setHi(h => Math.min(h + 1, shown.length - 1)); }
+          else if (e.key === "ArrowUp") { e.preventDefault(); setHi(h => Math.max(h - 1, 0)); }
+          else if (e.key === "Enter" && open) { e.preventDefault(); if (shown[hi]) pick(shown[hi].value); }
+          else if (e.key === "Escape") { setOpen(false); setQ(""); }
+        }}
+      />
+      <svg className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-400" viewBox="0 0 20 20" fill="currentColor"><path d="M5.5 7.5 10 12l4.5-4.5" stroke="currentColor" strokeWidth="1.6" fill="none" /></svg>
+      {open && !disabled && (
+        <ul ref={listRef} role="listbox" className="absolute z-50 mt-1 max-h-64 w-full min-w-[220px] overflow-y-auto rounded-md border border-slate-200 bg-white py-1 text-sm text-ink-800 shadow-lg">
+          {shown.length === 0 && <li className="px-3 py-2 text-ink-400">No match for “{q}”</li>}
+          {shown.map((o, i) => (
+            <li key={o.value || "_empty"} role="option" aria-selected={o.value === value}
+              onMouseDown={e => { e.preventDefault(); pick(o.value); }} onMouseEnter={() => setHi(i)}
+              className={cx("cursor-pointer px-3 py-1.5", i === hi && "bg-brand-50 text-brand-700", o.value === value && "font-medium")}>
+              {o.label}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
 }

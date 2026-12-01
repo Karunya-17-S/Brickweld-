@@ -1,6 +1,6 @@
 import { useList, type Row } from "@/lib/data";
 import { inr, MODE_LABEL } from "@/lib/format";
-import { Select } from "./ui";
+import { Select, SearchSelect } from "./ui";
 
 export const useProjects = () => useList("projects", { select: "id,code,name,kind,status,client_id,site_address,progress,start_date,end_date", order: [{ col: "kind", asc: false }, { col: "name" }] });
 export const useParties = (type?: "client" | "supplier" | "contractor") =>
@@ -67,14 +67,10 @@ export function TeamSelect({ value, onChange, placeholder = "All teams", ...p }:
   );
 }
 
-export function CategorySelect({ value, onChange, placeholder = "Select category", ...p }: SelProps) {
+export function CategorySelect({ value, onChange, placeholder = "Select category", emptyLabel, ...p }: SelProps & { emptyLabel?: string }) {
   const { data } = useCategories();
-  return (
-    <Select value={value} onChange={e => onChange(e.target.value)} {...p}>
-      <option value="">{placeholder}</option>
-      {(data ?? []).filter(x => x.active || x.id === value).map(x => <option key={x.id} value={x.id}>{x.name}</option>)}
-    </Select>
-  );
+  const options = (data ?? []).filter(x => x.active || x.id === value).map(x => ({ value: x.id as string, label: x.name as string }));
+  return <SearchSelect value={value} onChange={onChange} options={options} placeholder={placeholder} emptyLabel={emptyLabel} ariaLabel="Category" className={p.className} disabled={p.disabled} />;
 }
 
 export function ModeSelect({ value, onChange, ...p }: SelProps) {

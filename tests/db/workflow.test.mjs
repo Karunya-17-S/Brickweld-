@@ -60,6 +60,8 @@ check("No-role user cannot save attendance", !!(await as("new", "SELECT save_att
 console.log("\n2. Masters (Accountant)");
 const bank = await one("acc", "SELECT id FROM money_accounts WHERE type='bank' LIMIT 1");
 const petty = await one("acc", "SELECT id FROM money_accounts WHERE type='petty_cash' LIMIT 1");
+// Accounts count entries from their opening date; the scenario is dated Nov 2026, so open both on 01 Nov.
+await must("md", "UPDATE money_accounts SET opening_date='2026-11-01' WHERE deleted_at IS NULL");
 const client = await one("acc", "INSERT INTO parties(type,name,phone) VALUES ('client','CHECK Client','9000000001') RETURNING id");
 const sup = await one("acc", "INSERT INTO parties(type,name) VALUES ('supplier','CHECK Supplier') RETURNING id");
 const con = await one("acc", "INSERT INTO parties(type,name) VALUES ('contractor','CHECK Contractor') RETURNING id");
@@ -207,7 +209,7 @@ check("Project cost = material ₹1,20,000 + contractor ₹20,000 + labour + ₹
 check("Project received ₹2,00,000, receivable ₹3,00,000", num(ps.received) === 200000 && num(ps.receivable) === 300000);
 check("Supervisor cannot read project summary", (await must("sup", "SELECT count(*)::int n FROM v_project_summary"))[0].n === 0);
 check("Supervisor cannot read contract value", (await must("sup", "SELECT count(*)::int n FROM project_financials"))[0].n === 0);
-const cc = await one("acc", "INSERT INTO cash_counts(account_id, count_date, counted, book_balance) VALUES ($1, '2026-11-30', 100, 0) RETURNING book_balance, difference", [petty.id]);
+const cc = await one("acc", "INSERT INTO cash_counts(account_id, count_date, counted, book_balance) VALUES ($1, greatest(current_date, '2026-11-30'::date), 100, 0) RETURNING book_balance, difference", [petty.id]);
 check("Cash count computes book balance & difference", num(cc.book_balance) === num(pettyB.balance) && num(cc.difference) === 100 - num(pettyB.balance));
 
 console.log("\n9. Dashboards");

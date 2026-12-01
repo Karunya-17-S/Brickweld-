@@ -9,7 +9,7 @@ import pg from "pg";
 
 // Match PostgREST's JSON: numerics as numbers, dates as plain strings.
 pg.types.setTypeParser(1700, v => parseFloat(v)); pg.types.setTypeParser(20, v => parseInt(v, 10));
-pg.types.setTypeParser(1082, v => v); pg.types.setTypeParser(1114, v => v.replace(" ", "T")); pg.types.setTypeParser(1184, v => v.replace(" ", "T"));
+pg.types.setTypeParser(1082, v => v); pg.types.setTypeParser(1114, v => v.replace(" ", "T")); pg.types.setTypeParser(1184, v => v.replace(" ", "T").replace(/([+-]\d\d)$/, "$1:00"));
 const pool = new pg.Pool({ host: "/tmp", port: 54329, user: "postgres", database: process.env.PGDATABASE || "bw", max: 8 });
 const DIST = path.resolve(process.argv[2] || "dist");
 const PORT = +(process.env.PORT || 54321);
@@ -168,12 +168,11 @@ async function auth(req, res, url, sub, body) {
 async function adminUsers(req, res, sub, body) {
   const ok = sub && (await asUser(sub, c => c.query("SELECT is_md() v"))).rows[0].v;
   if (!ok) return send(res, 403, { error: "Only the MD can manage users." });
-  if (body.action === "create") {
-    if ((await pool.query("SELECT 1 FROM auth.users WHERE lower(email)=lower($1)", [body.email])).rowCount) return send(res, 400, { error: "A user with this email already exists." });
-    const { rows: [u] } = await pool.query("INSERT INTO auth.users(email, raw_user_meta_data) VALUES ($1, jsonb_build_object('full_name', $2::text, 'pw', $3::text)) RETURNING id", [body.email, body.full_name, body.password]);
-    await pool.query("UPDATE profiles SET phone=$2 WHERE id=$1", [u.id, body.phone || null]);
-    await pool.query("INSERT INTO user_roles(user_id, role, assigned_by) VALUES ($1,$2,$3)", [u.id, body.role, sub]);
-    return send(res, 200, { ok: true, id: u.id });
+  if (body.action === "create") { // mirrors the real function: Auth only; the app then calls set_user_role
+    const ex = (await pool.query("SELECT id FROM auth.users WHERE lower(email)=lower($1)", [body.email])).rows[0];
+    if (ex) { await pool.query("UPDATE auth.users SET raw_user_meta_data = raw_user_meta_data || jsonb_build_object('pw', $2::text) WHERE id=$1", [ex.id, body.password]); return send(res, 200, { ok: true, id: ex.id, existed: true }); }
+    const { rows: [u] } = await pool.query("INSERT INTO auth.users(email, raw_user_meta_data) VALUES ($1, jsonb_build_object('full_name', $2::text, 'phone', $3::text, 'pw', $4::text)) RETURNING id", [body.email, body.full_name, body.phone ?? "", body.password]);
+    return send(res, 200, { ok: true, id: u.id, existed: false });
   }
   if (body.action === "reset_password") { await pool.query("UPDATE auth.users SET raw_user_meta_data = raw_user_meta_data || jsonb_build_object('pw', $2::text) WHERE id=$1", [body.user_id, body.password]); return send(res, 200, { ok: true }); }
   return send(res, 400, { error: "Unknown action." });

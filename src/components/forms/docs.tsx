@@ -1,7 +1,8 @@
+import { GstTypeSelect, GstLines, gstTypeFor, useCompanyGstin, type GstType } from "@/components/gst";
 import { useEffect, useMemo, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { Modal, Field, Input, Textarea, MoneyInput, Select, Spinner } from "../ui";
-import { MaterialInput, PartySelect, ProjectSelect, UnitSelect, useJobTypes } from "../pickers";
+import { MaterialInput, PartySelect, ProjectSelect, UnitSelect, useJobTypes, useParties } from "../pickers";
 import { useAction, useList, useRpc, rpc, insertRow, updateRow, clean, fetchAll, type Row } from "@/lib/data";
 import { useAuth } from "@/lib/auth";
 import { can } from "@/lib/perms";
@@ -68,6 +69,16 @@ function ItemsTable({ items, setItems }: { items: Row[]; setItems: (r: Row[]) =>
 export function POForm({ open, onClose, initial, fromIndent }: Base & { initial?: Row; fromIndent?: Row }) {
   const [h, setH] = useState<Row>({});
   const [items, setItems] = useState<Row[]>([]);
+  const [gstType, setGstType] = useState<GstType>("intra");
+  const [gstTouched, setGstTouched] = useState(false);
+  const companyGstin = useCompanyGstin();
+  const suppliers = useParties("supplier");
+  useEffect(() => { if (open) { setGstType((initial?.gst_type as GstType) ?? "intra"); setGstTouched(!!initial?.id); } }, [open, initial]);
+  // pick CGST+SGST or IGST from the supplier's GSTIN until the user chooses by hand
+  useEffect(() => {
+    if (gstTouched || !h.supplier_id) return;
+    setGstType(gstTypeFor(companyGstin, (suppliers.data ?? []).find(x => x.id === h.supplier_id)?.gstin));
+  }, [h.supplier_id, companyGstin, suppliers.data, gstTouched]);
   useEffect(() => {
     if (!open) return;
     if (initial?.id) {
@@ -84,8 +95,8 @@ export function POForm({ open, onClose, initial, fromIndent }: Base & { initial?
     const tax = items.reduce((s, i) => s + n(i.qty) * n(i.rate) * n(i.gst_percent) / 100, 0);
     return { sub, tax, total: sub + tax };
   }, [items]);
-  const save = useAction(() => rpc<string>("save_purchase_order", {
-    p_id: initial?.id ?? null, p_header: h,
+  const save = useAction(() => rpc<string>("save_purchase_order_gst", {
+    p_id: initial?.id ?? null, p_header: { ...h, gst_type: gstType },
     p_items: items.filter(i => i.material_name && n(i.qty) > 0).map(i => ({ id: i.id ?? null, material_name: i.material_name, unit: i.unit, qty: n(i.qty), rate: n(i.rate), gst_percent: n(i.gst_percent) })),
   }), initial ? "Purchase order updated" : "Purchase order created");
   const ok = h.project_id && h.supplier_id && items.some(i => i.material_name && n(i.qty) > 0) && items.every(i => !i.material_name || n(i.rate) >= 0);
@@ -98,6 +109,7 @@ export function POForm({ open, onClose, initial, fromIndent }: Base & { initial?
           <Field label="Project / site" required className="col-span-2"><ProjectSelect value={h.project_id ?? ""} onChange={v => setH({ ...h, project_id: v })} onlyOpen /></Field>
           <Field label="PO date"><Input type="date" value={h.po_date ?? ""} onChange={e => setH({ ...h, po_date: e.target.value })} /></Field>
           <Field label="Expected delivery"><Input type="date" value={h.expected_date ?? ""} onChange={e => setH({ ...h, expected_date: e.target.value })} /></Field>
+          <Field label="GST type" className="col-span-2" hint="Picked from the supplier's GSTIN; change it if needed."><GstTypeSelect value={gstType} onChange={v => { setGstType(v); setGstTouched(true); }} /></Field>
         </div>
         <div className="overflow-x-auto rounded-lg border border-slate-200">
           <table className="w-full min-w-[760px]">
@@ -125,7 +137,7 @@ export function POForm({ open, onClose, initial, fromIndent }: Base & { initial?
             </div>
             <div className="w-64 space-y-1 text-sm">
               <div className="flex justify-between"><span className="text-ink-500">Sub total</span><span className="tabular-nums">{inr(totals.sub)}</span></div>
-              <div className="flex justify-between"><span className="text-ink-500">GST</span><span className="tabular-nums">{inr(totals.tax)}</span></div>
+              <GstLines tax={totals.tax} type={gstType} />
               <div className="flex justify-between border-t border-slate-200 pt-1 font-semibold"><span>Total</span><span className="tabular-nums">{inr(totals.total)}</span></div>
             </div>
           </div>
@@ -310,6 +322,16 @@ export function BillForm({ open, onClose, initial, billType = "contractor", work
   const parties = useList("parties", { select: "id,name", eq: { type: "contractor" }, enabled: open });
   const billedSoFar = useList("v_bill_balances", { select: "id,subtotal,tax_amount,work_order_id,is_void", eq: { work_order_id: h.work_order_id }, enabled: open && !!h.work_order_id });
   const type: "supplier" | "contractor" = initial?.bill_type ?? billType;
+  const [gstType, setGstType] = useState<GstType>("intra");
+  const [gstTouched, setGstTouched] = useState(false);
+  const companyGstin = useCompanyGstin();
+  const allParties = useParties();
+  useEffect(() => {
+    if (!open) return;
+    setGstTouched(!!initial?.id);
+    if (initial?.id) fetchAll("bills", { select: "id,gst_type", eq: { id: initial.id } }).then(r => setGstType((r[0]?.gst_type as GstType) ?? "intra"));
+    else setGstType("intra");
+  }, [open, initial]);
   useEffect(() => {
     if (!open) return;
     if (initial?.id) {
@@ -321,14 +343,19 @@ export function BillForm({ open, onClose, initial, billType = "contractor", work
     }
   }, [open, initial, workOrderId, type]);
   const wo = (wos.data ?? []).find(w => w.id === h.work_order_id);
+  const billParty = type === "contractor" ? wo?.contractor_id : h.party_id;
+  useEffect(() => {
+    if (gstTouched || !billParty) return;
+    setGstType(gstTypeFor(companyGstin, (allParties.data ?? []).find(x => x.id === billParty)?.gstin));
+  }, [billParty, companyGstin, allParties.data, gstTouched]);
   const sub = items.reduce((s, i) => s + n(i.qty) * n(i.rate), 0);
   const tax = items.reduce((s, i) => s + n(i.qty) * n(i.rate) * n(i.gst_percent) / 100, 0);
   const retention = wo ? Math.round((sub + tax) * n(wo.retention_percent)) / 100 : 0;
   const net = sub + tax - retention - n(h.other_deductions);
   const prevBilled = (billedSoFar.data ?? []).filter(b => b.id !== initial?.id && !b.is_void).reduce((s, b) => s + n(b.subtotal) + n(b.tax_amount), 0);
-  const save = useAction(() => rpc("save_bill", {
+  const save = useAction(() => rpc("save_bill_gst", {
     p_id: initial?.id ?? null,
-    p_header: { bill_type: type, work_order_id: h.work_order_id || null, party_id: h.party_id || null, project_id: h.project_id || null, bill_date: h.bill_date, due_date: h.due_date || null, vendor_ref: h.vendor_ref || null, description: h.description || null, other_deductions: n(h.other_deductions) },
+    p_header: { gst_type: gstType, bill_type: type, work_order_id: h.work_order_id || null, party_id: h.party_id || null, project_id: h.project_id || null, bill_date: h.bill_date, due_date: h.due_date || null, vendor_ref: h.vendor_ref || null, description: h.description || null, other_deductions: n(h.other_deductions) },
     p_items: items.filter(i => i.description && n(i.qty) > 0).map(i => ({ description: i.description, unit: i.unit, qty: n(i.qty), rate: n(i.rate), gst_percent: n(i.gst_percent) })),
   }), initial ? "Bill updated" : "Bill saved");
   const ok = (type === "contractor" ? !!h.work_order_id : h.party_id && h.project_id) && items.some(i => i.description && n(i.qty) > 0) && net >= 0;
@@ -377,6 +404,8 @@ export function BillForm({ open, onClose, initial, billType = "contractor", work
           <div className="flex items-start justify-between gap-4 p-2">
             <button type="button" className="inline-flex items-center gap-1 text-sm font-medium text-brand-600 hover:underline" onClick={() => setItems([...items, { description: "", unit: "nos", qty: "", rate: "", gst_percent: "0" }])}><Plus className="h-4 w-4" /> Add line</button>
             <div className="w-72 space-y-1 text-sm">
+              <div className="flex justify-between"><span className="text-ink-500">Sub total</span><span className="tabular-nums">{inr(sub)}</span></div>
+              <GstLines tax={tax} type={gstType} />
               <div className="flex justify-between"><span className="text-ink-500">Gross</span><span className="tabular-nums">{inr(sub + tax)}</span></div>
               {wo && n(wo.retention_percent) > 0 && <div className="flex justify-between"><span className="text-ink-500">Retention {n(wo.retention_percent)}%</span><span className="tabular-nums">− {inr(retention)}</span></div>}
               <div className="flex items-center justify-between gap-2"><span className="text-ink-500">Other deductions</span><MoneyInput className="w-32 py-1" value={h.other_deductions ?? "0"} onChange={v => setH({ ...h, other_deductions: v })} /></div>
@@ -389,6 +418,7 @@ export function BillForm({ open, onClose, initial, billType = "contractor", work
           <Field label="Due date"><Input type="date" value={h.due_date ?? ""} onChange={e => setH({ ...h, due_date: e.target.value })} /></Field>
           <Field label={type === "contractor" ? "Contractor's bill no." : "Supplier invoice no."}><Input value={h.vendor_ref ?? ""} onChange={e => setH({ ...h, vendor_ref: e.target.value })} /></Field>
           <Field label="Notes"><Input value={h.description ?? ""} onChange={e => setH({ ...h, description: e.target.value })} /></Field>
+          <Field label="GST type" className="col-span-2"><GstTypeSelect value={gstType} onChange={v => { setGstType(v); setGstTouched(true); }} /></Field>
         </div>
       </form>
     </Modal>

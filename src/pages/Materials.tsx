@@ -9,9 +9,11 @@ import { PageHeader, Tabs, Toolbar, MiniField, Select, Drawer, KV, Section, Badg
 import { DataTable } from "@/components/DataTable";
 import { ProjectSelect, PartySelect, useProjects, useParties } from "@/components/pickers";
 import { useForms } from "@/components/FormHost";
-import { BillDrawer, History } from "./Accounts";
+import { BillDrawer, History, PartyTable, PartyDrawer, TxnDrawer } from "./Accounts";
+import { BillsTable } from "./Projects";
+import { GST_TYPE_LABEL, gstSplit, type GstType } from "@/components/gst";
 
-type Tab = "indents" | "po" | "grn" | "stock";
+type Tab = "indents" | "po" | "grn" | "bills" | "payments" | "balances" | "stock";
 
 export function MaterialsPage() {
   const { role } = useAuth();
@@ -20,6 +22,7 @@ export function MaterialsPage() {
   const tab = (sp.get("tab") as Tab) || (fin ? "po" : "indents");
   const { openForm } = useForms();
   const [project, setProject] = useState("");
+  const [supplier, setSupplier] = useState("");
   return (
     <div>
       <PageHeader title="Materials" subtitle="Indent → Purchase order → Goods receipt → Supplier bill → Payment"
@@ -30,14 +33,21 @@ export function MaterialsPage() {
         </>}>
         <Tabs value={tab} onChange={t => setSp({ tab: t })} tabs={[
           { key: "indents", label: "Indents" }, { key: "po", label: "Purchase orders", hidden: !fin },
-          { key: "grn", label: "Goods received" }, { key: "stock", label: "Received by site" },
+          { key: "grn", label: "Goods received" }, { key: "bills", label: "Supplier bills", hidden: !fin },
+          { key: "payments", label: "Payments", hidden: !fin }, { key: "balances", label: "Supplier balances", hidden: !fin },
+          { key: "stock", label: "Received by site" },
         ]} />
       </PageHeader>
       <Toolbar>
-        <MiniField label="Project"><ProjectSelect className="w-64 py-1.5" value={project} onChange={setProject} placeholder="All projects" /></MiniField>
+        {tab !== "balances" && <MiniField label="Project"><ProjectSelect className="w-64 py-1.5" value={project} onChange={setProject} placeholder="All projects" /></MiniField>}
+        {fin && ["po", "bills", "payments"].includes(tab) && <MiniField label="Supplier"><PartySelect type="supplier" className="w-60 py-1.5" value={supplier} onChange={setSupplier} placeholder="All suppliers" /></MiniField>}
+        {fin && ["bills", "payments", "balances"].includes(tab) && <div className="ml-auto pb-0.5"><button className="btn-primary" onClick={() => openForm("payment", { partyType: "supplier", partyId: supplier || undefined })}>Pay supplier</button></div>}
       </Toolbar>
       {tab === "indents" && <Indents project={project} />}
-      {tab === "po" && fin && <POs project={project} />}
+      {tab === "po" && fin && <POs project={project} supplier={supplier} />}
+      {tab === "bills" && fin && <SupplierBills project={project} supplier={supplier} />}
+      {tab === "payments" && fin && <SupplierPayments project={project} supplier={supplier} />}
+      {tab === "balances" && fin && <SupplierBalances />}
       {tab === "grn" && <GRNs project={project} />}
       {tab === "stock" && <SiteMaterials project={project} />}
     </div>
@@ -110,12 +120,18 @@ function Indents({ project }: { project: string }) {
 }
 
 // ---------------- Purchase orders ----------------
-function POs({ project }: { project: string }) {
+function POs({ project, supplier }: { project: string; supplier: string }) {
   const { proj, party } = useNames();
-  const [supplier, setSupplier] = useState("");
   const [status, setStatus] = useState("open");
   const list = useList("purchase_orders", { eq: { project_id: project || undefined, supplier_id: supplier || undefined }, order: [{ col: "po_date", asc: false }] });
   const [sp, setSp] = useSearchParams();
+  const grns = useList("goods_receipts", { select: "id,po_id", inList: { po_id: (list.data ?? []).map(p => p.id) }, enabled: !!list.data?.length });
+  const bills = useList("v_bill_balances", { select: "id,grn_id,total,paid,balance,is_void", eq: { bill_type: "supplier" } });
+  const money = (poId: string) => {
+    const g = new Set((grns.data ?? []).filter(x => x.po_id === poId).map(x => x.id));
+    const b = (bills.data ?? []).filter(x => x.grn_id && g.has(x.grn_id) && !x.is_void);
+    return { billed: b.reduce((t, x) => t + n(x.total), 0), paid: b.reduce((t, x) => t + n(x.paid), 0), due: b.reduce((t, x) => t + n(x.balance), 0) };
+  };
   const rows = (list.data ?? []).filter(r => status === "all" || (status === "open" ? ["issued", "partial"].includes(r.status) : r.status === status));
   const openPo = (list.data ?? []).find(p => p.id === sp.get("id")) ?? null;
   return (
@@ -124,7 +140,6 @@ function POs({ project }: { project: string }) {
         <Select className="w-44 py-1.5" value={status} onChange={e => setStatus(e.target.value)}>
           <option value="open">Open (to receive)</option><option value="issued">Issued</option><option value="partial">Partly received</option><option value="received">Received</option><option value="cancelled">Cancelled</option><option value="all">All</option>
         </Select>
-        <PartySelect type="supplier" className="w-56 py-1.5" value={supplier} onChange={setSupplier} placeholder="All suppliers" />
       </div>
       <DataTable rows={rows} loading={list.isLoading} onRowClick={r => setSp({ tab: "po", id: r.id })} exportName="purchase_orders"
         cols={[
@@ -133,7 +148,10 @@ function POs({ project }: { project: string }) {
           { key: "supplier", header: "Supplier", value: r => party(r.supplier_id) },
           { key: "project", header: "Project", value: r => proj(r.project_id)?.name },
           { key: "expected_date", header: "Expected", render: r => fmtDate(r.expected_date) },
-          { key: "total", header: "Amount", money: true, total: true },
+          { key: "total", header: "PO value", money: true, total: true },
+          { key: "billed", header: "Billed", money: true, total: true, value: r => money(r.id).billed },
+          { key: "paid", header: "Paid", money: true, total: true, value: r => money(r.id).paid },
+          { key: "due", header: "Balance due", money: true, total: true, value: r => money(r.id).due, render: r => { const d = money(r.id).due; return <span className={d > 0 ? "font-semibold" : "text-ink-400"}>{inr(d)}</span>; } },
           { key: "status", header: "Status", render: r => <StatusBadge status={r.status} /> },
         ]} emptyTitle="No purchase orders" />
       <PODrawer po={openPo} onClose={() => setSp({ tab: "po" })} />
@@ -166,7 +184,7 @@ function PODrawer({ po, onClose }: { po: Row | null; onClose: () => void }) {
         {!(grns.data ?? []).length && <button className="btn-ghost py-1.5 text-red-600" onClick={() => setAct("delete")}>Delete</button>}
       </>}>
       <div className="space-y-5 p-6">
-        <KV items={[["Expected", fmtDate(po.expected_date)], ["Terms", po.terms], ["Notes", po.notes]]} />
+        <KV items={[["Expected", fmtDate(po.expected_date)], ["GST type", GST_TYPE_LABEL[(po.gst_type as GstType) ?? "intra"]], ["Terms", po.terms], ["Notes", po.notes]]} />
         <Section title="Items">
           <table className="w-full text-sm">
             <thead><tr><th className="th">Material</th><th className="th text-right">Ordered</th><th className="th text-right">Received</th><th className="th text-right">Pending</th><th className="th text-right">Rate</th><th className="th text-right">GST</th><th className="th text-right">Amount</th></tr></thead>
@@ -174,7 +192,16 @@ function PODrawer({ po, onClose }: { po: Row | null; onClose: () => void }) {
               <tr key={i.id}><td className="td">{i.material_name}</td><td className="td text-right">{qty(i.qty)} {i.unit}</td>
                 <td className="td text-right">{qty(l?.received ?? 0)}</td><td className={cx("td text-right", n(l?.pending) > 0 && "font-medium text-amber-700")}>{qty(l?.pending ?? i.qty)}</td>
                 <td className="td text-right tabular-nums">{inr(i.rate)}</td><td className="td text-right">{n(i.gst_percent)}%</td><td className="td text-right tabular-nums">{inr(n(i.amount) + n(i.tax))}</td></tr>); })}</tbody>
-            <tfoot><tr className="font-semibold"><td colSpan={6} className="px-4 py-2 text-right">Total</td><td className="px-4 py-2 text-right tabular-nums">{inr(po.total)}</td></tr></tfoot>
+            <tfoot className="text-sm">
+              <tr><td colSpan={6} className="px-4 py-1 text-right text-ink-500">Sub total</td><td className="px-4 py-1 text-right tabular-nums">{inr(po.subtotal)}</td></tr>
+              {n(po.tax_amount) === 0 ? null : po.gst_type === "inter"
+                ? <tr><td colSpan={6} className="px-4 py-1 text-right text-ink-500">IGST</td><td className="px-4 py-1 text-right tabular-nums">{inr(po.tax_amount)}</td></tr>
+                : <>
+                    <tr><td colSpan={6} className="px-4 py-1 text-right text-ink-500">CGST</td><td className="px-4 py-1 text-right tabular-nums">{inr(gstSplit(po.tax_amount, "intra").cgst)}</td></tr>
+                    <tr><td colSpan={6} className="px-4 py-1 text-right text-ink-500">SGST</td><td className="px-4 py-1 text-right tabular-nums">{inr(gstSplit(po.tax_amount, "intra").sgst)}</td></tr>
+                  </>}
+              <tr className="font-semibold"><td colSpan={6} className="px-4 py-2 text-right">Total</td><td className="px-4 py-2 text-right tabular-nums">{inr(po.total)}</td></tr>
+            </tfoot>
           </table>
         </Section>
         <Section title="Goods receipts & bills">
@@ -207,7 +234,7 @@ function printPO(po: Row, items: Row[], supplier: string, project?: Row) {
     <div class=top><div><h1>Brickweld Private Limited</h1><div class=muted>Purchase Order</div></div><div class=r><b>${esc(po.po_no)}</b><br>${fmtDate(po.po_date)}</div></div>
     <p><b>To:</b> ${esc(supplier)}<br><b>Deliver to:</b> ${esc(project?.name)} ${esc(project?.site_address ?? "")}${po.expected_date ? `<br><b>Expected by:</b> ${fmtDate(po.expected_date)}` : ""}</p>
     <table><thead><tr><th>#</th><th>Material</th><th class=r>Qty</th><th class=r>Rate</th><th class=r>GST</th><th class=r>Amount</th></tr></thead><tbody>${rows}</tbody>
-    <tfoot><tr><td colspan=5 class=r>Sub total</td><td class=r>${inr(po.subtotal)}</td></tr><tr><td colspan=5 class=r>GST</td><td class=r>${inr(po.tax_amount)}</td></tr><tr><td colspan=5 class=r><b>Total</b></td><td class=r><b>${inr(po.total)}</b></td></tr></tfoot></table>
+    <tfoot><tr><td colspan=5 class=r>Sub total</td><td class=r>${inr(po.subtotal)}</td></tr>${po.gst_type === "inter" ? `<tr><td colspan=5 class=r>IGST</td><td class=r>${inr(po.tax_amount)}</td></tr>` : `<tr><td colspan=5 class=r>CGST</td><td class=r>${inr(gstSplit(po.tax_amount, "intra").cgst)}</td></tr><tr><td colspan=5 class=r>SGST</td><td class=r>${inr(gstSplit(po.tax_amount, "intra").sgst)}</td></tr>`}<tr><td colspan=5 class=r><b>Total</b></td><td class=r><b>${inr(po.total)}</b></td></tr></tfoot></table>
     ${po.terms ? `<p><b>Terms:</b> ${esc(po.terms)}</p>` : ""}<p style="margin-top:60px" class=r>Authorised signatory</p>
     <script>window.onload=()=>window.print()</script></body></html>`);
   w.document.close();
@@ -318,4 +345,49 @@ function SiteMaterials({ project }: { project: string }) {
         ]} emptyTitle="No materials received yet" />
     </div>
   );
+}
+
+// ---------------- Supplier bills / payments / balances (same as Contractors) ----------------
+function SupplierBills({ project, supplier }: { project: string; supplier: string }) {
+  const [status, setStatus] = useState("open");
+  const [open, setOpen] = useState<Row | null>(null);
+  const list = useList("v_bill_balances", { eq: { bill_type: "supplier", project_id: project || undefined, party_id: supplier || undefined }, order: [{ col: "bill_date", asc: false }] });
+  const rows = (list.data ?? []).filter(b => status === "all" || (status === "open" ? ["unpaid", "partial", "overdue"].includes(b.status) : b.status === status));
+  const due = rows.filter(b => !b.is_void).reduce((t, b) => t + n(b.balance), 0);
+  return (
+    <div>
+      <div className="flex flex-wrap items-center gap-3 px-6 pt-3">
+        <Select className="w-44 py-1.5" value={status} onChange={e => setStatus(e.target.value)}><option value="open">Unpaid & partial</option><option value="overdue">Overdue</option><option value="paid">Paid</option><option value="void">Void</option><option value="all">All</option></Select>
+        <span className="text-sm text-ink-600">Balance due on these bills: <b className="tabular-nums">{inr(due)}</b></span>
+      </div>
+      <BillsTable rows={rows} loading={list.isLoading} onOpen={setOpen} />
+      <BillDrawer bill={open} onClose={() => setOpen(null)} />
+    </div>
+  );
+}
+
+function SupplierPayments({ project, supplier }: { project: string; supplier: string }) {
+  const [open, setOpen] = useState<Row | null>(null);
+  const list = useList("v_transactions", { eq: { category: "supplier_payment", project_id: project || undefined, party_id: supplier || undefined }, order: [{ col: "txn_date", asc: false }] });
+  return (
+    <div>
+      <DataTable rows={list.data} loading={list.isLoading} onRowClick={setOpen} exportName="supplier_payments" rowClass={r => r.is_void ? "opacity-50" : undefined}
+        cols={[
+          { key: "txn_date", header: "Date", render: r => fmtDate(r.txn_date) }, { key: "txn_no", header: "No.", render: r => <span className="link">{r.txn_no}</span> },
+          { key: "party_name", header: "Supplier" }, { key: "project_code", header: "Project" }, { key: "account_name", header: "From" }, { key: "reference", header: "Ref" },
+          { key: "amount", header: "Amount", money: true, total: true, value: r => r.is_void ? 0 : n(r.amount) },
+          { key: "unapplied", header: "Advance left", money: true, total: true },
+        ]} emptyTitle="No supplier payments" />
+      <TxnDrawer txn={open} onClose={() => setOpen(null)} />
+    </div>
+  );
+}
+
+function SupplierBalances() {
+  const list = useList("v_party_balances", { eq: { type: "supplier" }, order: [{ col: "name" }] });
+  const [id, setId] = useState<string | null>(null);
+  return <>
+    <PartyTable rows={list.data ?? []} loading={list.isLoading} onOpen={r => setId(r.id)} />
+    <PartyDrawer partyId={id} onClose={() => setId(null)} />
+  </>;
 }

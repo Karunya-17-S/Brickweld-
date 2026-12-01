@@ -6,10 +6,11 @@ import { useAuth } from "@/lib/auth";
 import { inr, n, fmtDate, fmtDateTime, todayISO, monthStart, CATEGORY_LABEL, MODE_LABEL, titleCase } from "@/lib/format";
 import { PageHeader, Tabs, Toolbar, MiniField, Select, Input, Drawer, KV, Section, Badge, StatusBadge, Money, ReasonDialog, Modal, Field, MoneyInput, Spinner, Stat, cx } from "@/components/ui";
 import { DataTable, type Col } from "@/components/DataTable";
-import { ProjectSelect, AccountSelect, useAccounts } from "@/components/pickers";
+import { ProjectSelect, AccountSelect, CategorySelect, useAccounts } from "@/components/pickers";
 import { useForms } from "@/components/FormHost";
 import { quickEditable } from "@/components/forms/money";
 import { BillsTable } from "./Projects";
+import { GstLines, GstTypeSelect, type GstType } from "@/components/gst";
 
 type Tab = "overview" | "transactions" | "payables" | "bills" | "receivables" | "expenses" | "capital" | "cash";
 
@@ -82,11 +83,12 @@ function CashBook({ fixedCategories, title }: { fixedCategories?: string[]; titl
   const [account, setAccount] = useState(sp.get("account") ?? "");
   const [category, setCategory] = useState("");
   const [project, setProject] = useState("");
+  const [expCat, setExpCat] = useState("");
   const [showVoid, setShowVoid] = useState(false);
   const [open, setOpen] = useState<Row | null>(null);
   const list = useList("v_transactions", {
     gte: { txn_date: from }, lte: { txn_date: to },
-    eq: { account_id: account || undefined, category: category || undefined, project_id: project || undefined },
+    eq: { account_id: account || undefined, category: category || undefined, project_id: project || undefined, expense_category_id: expCat || undefined },
     inList: fixedCategories ? { category: fixedCategories } : {},
     order: [{ col: "txn_date" }, { col: "created_at" }],
   });
@@ -96,16 +98,16 @@ function CashBook({ fixedCategories, title }: { fixedCategories?: string[]; titl
   const opening = useList("v_transactions", { select: "id,amount,direction,is_void", eq: { account_id: account }, lte: { txn_date: from }, enabled: !!account && !category && !project });
   const rows = useMemo(() => {
     let list2 = (list.data ?? []).filter(r => showVoid || !r.is_void);
-    if (account && !category && !project && acc) {
+    if (account && !category && !project && !expCat && acc) {
       const before = (opening.data ?? []).filter(r => !r.is_void && !(list.data ?? []).some(x => x.id === r.id))
         .reduce((s, r) => s + (r.direction === "in" ? n(r.amount) : -n(r.amount)), 0) + (from >= acc.opening_date ? n(acc.opening_balance) : 0);
       let bal = before;
       list2 = list2.map(r => { if (!r.is_void) bal += r.direction === "in" ? n(r.amount) : -n(r.amount); return { ...r, running: bal }; });
     }
     return [...list2].reverse();
-  }, [list.data, opening.data, showVoid, account, category, project, acc, from]);
+  }, [list.data, opening.data, showVoid, account, category, project, expCat, acc, from]);
   useEffect(() => { const id = sp.get("id"); if (id && list.data) { const r = list.data.find(x => x.id === id); if (r) setOpen(r); } }, [sp, list.data]);
-  const running = !!account && !category && !project;
+  const running = !!account && !category && !project && !expCat;
   const cols: Col[] = [
     { key: "txn_date", header: "Date", render: r => fmtDate(r.txn_date) },
     { key: "txn_no", header: "No.", render: r => <span className="link">{r.txn_no}</span> },
@@ -127,6 +129,7 @@ function CashBook({ fixedCategories, title }: { fixedCategories?: string[]; titl
         <MiniField label="Account"><AccountSelect className="w-64 py-1.5" value={account} onChange={v => { setAccount(v); setSp(p => { const x = new URLSearchParams(p); if (v) x.set("account", v); else x.delete("account"); return x; }); }} placeholder="All accounts" showBalance={false} /></MiniField>
         {!fixedCategories && <MiniField label="Type"><Select className="w-48 py-1.5" value={category} onChange={e => setCategory(e.target.value)}><option value="">All types</option>{Object.entries(CATEGORY_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</Select></MiniField>}
         <MiniField label="Project"><ProjectSelect className="w-56 py-1.5" value={project} onChange={setProject} placeholder="All projects" /></MiniField>
+        {(fixedCategories?.includes("expense") || category === "expense") && <MiniField label="Expense category"><CategorySelect className="w-60" value={expCat} onChange={setExpCat} emptyLabel="All categories" /></MiniField>}
         <label className="flex items-center gap-1.5 pb-2 text-sm text-ink-600"><input type="checkbox" checked={showVoid} onChange={e => setShowVoid(e.target.checked)} /> Show void</label>
       </Toolbar>
       {project && <div className="border-b border-amber-100 bg-amber-50 px-6 py-1.5 text-xs text-amber-800">Showing only entries tagged to the selected project. Account balances (Bank & cash tab) are always company-wide.</div>}
@@ -304,6 +307,9 @@ export function BillDrawer({ bill, onClose }: { bill: Row | null; onClose: () =>
   const { openForm } = useForms();
   const { role } = useAuth();
   const items = useList("bill_items", { eq: { bill_id: bill?.id }, order: [{ col: "sort_order" }], enabled: !!bill });
+  const gstRow = useList("bills", { select: "id,gst_type", eq: { id: bill?.id }, enabled: !!bill });
+  const gstType = (gstRow.data?.[0]?.gst_type as GstType) ?? "intra";
+  const setGst = useAction((t: GstType) => rpc("set_bill_gst_type", { p_id: bill!.id, p_type: t }), "GST type updated");
   const allocs = useList("payment_allocations", { eq: { bill_id: bill?.id }, enabled: !!bill });
   const pays = useList("v_transactions", { select: "id,txn_no,txn_date,account_name,is_void", inList: { id: (allocs.data ?? []).map(a => a.transaction_id) }, enabled: !!allocs.data?.length });
   const history = useList("audit_log", { eq: { record_id: bill?.id }, order: [{ col: "at", asc: false }], enabled: !!bill });
@@ -321,6 +327,12 @@ export function BillDrawer({ bill, onClose }: { bill: Row | null; onClose: () =>
         <button className="btn-ghost py-1.5 text-red-600" onClick={() => setAct("delete")}>Delete</button>
       </>}>
       <div className="space-y-5 p-6">
+        {n(bill.tax_amount) > 0 && (
+          <div className="flex items-center gap-3 text-sm">
+            <span className="text-ink-500">GST type</span>
+            <GstTypeSelect className="w-64 py-1" value={gstType} disabled={bill.is_void || setGst.isPending} onChange={t => setGst.mutate(t)} />
+          </div>
+        )}
         <KV cols={4} items={[["Supplier ref", bill.vendor_ref], ["Due date", fmtDate(bill.due_date)], ["From", bill.grn_no ? `GRN ${bill.grn_no}` : bill.wo_no ? `WO ${bill.wo_no}` : "Manual"], ["Notes", bill.description]]} />
         <div className="rounded-lg border border-slate-200">
           <table className="w-full text-sm">
@@ -329,7 +341,7 @@ export function BillDrawer({ bill, onClose }: { bill: Row | null; onClose: () =>
           </table>
           <div className="ml-auto w-72 space-y-1 p-4 text-sm">
             <div className="flex justify-between"><span className="text-ink-500">Sub total</span><span className="tabular-nums">{inr(bill.subtotal)}</span></div>
-            <div className="flex justify-between"><span className="text-ink-500">GST</span><span className="tabular-nums">{inr(bill.tax_amount)}</span></div>
+            <GstLines tax={n(bill.tax_amount)} type={gstType} />
             {n(bill.retention) > 0 && <div className="flex justify-between"><span className="text-ink-500">Retention</span><span className="tabular-nums">− {inr(bill.retention)}</span></div>}
             {n(bill.other_deductions) > 0 && <div className="flex justify-between"><span className="text-ink-500">Deductions</span><span className="tabular-nums">− {inr(bill.other_deductions)}</span></div>}
             <div className="flex justify-between border-t border-slate-200 pt-1 font-semibold"><span>Net payable</span><span className="tabular-nums">{inr(bill.total)}</span></div>

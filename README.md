@@ -65,7 +65,7 @@ You need: a Supabase account, a Vercel account, Node 18+ on your PC, and this fo
 ### Step 1 — Create a new Supabase project
 supabase.com → **New project** → name `brickweld`, region **Mumbai (ap-south-1)**, set a strong DB password → Create.
 
-### Step 2 — Create the database (run the 6 migration files in order)
+### Step 2 — Create the database (run the 7 migration files in order)
 
 **Option A — SQL Editor (no tools needed):**
 Supabase → **SQL Editor** → New query. Paste and **Run** each file in this exact order:
@@ -77,6 +77,7 @@ supabase/migrations/0003_audit_dashboard.sql
 supabase/migrations/0004_security.sql
 supabase/migrations/0005_seed.sql
 supabase/migrations/0006_user_setup_fix.sql
+supabase/migrations/0007_igst_categories_allowance.sql
 ```
 
 Each one should say *Success*.
@@ -140,7 +141,7 @@ git push -u origin main
 
 ### Step 7 — First login and setup (as MD)
 1. **Settings → Company & wage rules:** company details, wage week start day, half/full/1.5-day hours.
-2. **Settings → Bank & cash accounts:** set the **opening balance and date** for Main Bank Account and Petty Cash. Add more bank accounts if needed.
+2. **Settings → Bank & cash accounts:** set the **opening balance and date** (an account counts only entries dated on or after its opening date — entries before it are already inside the opening balance) for Main Bank Account and Petty Cash. Add more bank accounts if needed.
 3. **Settings → Users & roles → Add user:** create the accountant and supervisor logins.
 4. **Masters:** teams → workers (with daily rate) → clients, suppliers, contractors.
 5. **Projects → New project:** for each running site, with contract value.
