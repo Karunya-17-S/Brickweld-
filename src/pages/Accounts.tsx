@@ -10,6 +10,7 @@ import { ProjectSelect, AccountSelect, CategorySelect, useAccounts } from "@/com
 import { useForms } from "@/components/FormHost";
 import { quickEditable } from "@/components/forms/money";
 import { BillsTable } from "./Projects";
+import { groupWageBatches } from "@/lib/batches";
 import { GstLines, GstTypeSelect, type GstType } from "@/components/gst";
 
 type Tab = "overview" | "transactions" | "payables" | "bills" | "receivables" | "expenses" | "capital" | "cash";
@@ -97,7 +98,8 @@ function CashBook({ fixedCategories, title }: { fixedCategories?: string[]; titl
   // opening balance for running balance (only when one account is selected)
   const opening = useList("v_transactions", { select: "id,amount,direction,is_void", eq: { account_id: account }, lte: { txn_date: from }, enabled: !!account && !category && !project });
   const rows = useMemo(() => {
-    let list2 = (list.data ?? []).filter(r => showVoid || !r.is_void);
+    // a team wage payment (batch) is one line — one bank / petty cash entry
+    let list2 = groupWageBatches((list.data ?? []).filter(r => showVoid || !r.is_void));
     if (account && !category && !project && !expCat && acc) {
       const before = (opening.data ?? []).filter(r => !r.is_void && !(list.data ?? []).some(x => x.id === r.id))
         .reduce((s, r) => s + (r.direction === "in" ? n(r.amount) : -n(r.amount)), 0) + (from >= acc.opening_date ? n(acc.opening_balance) : 0);
@@ -106,7 +108,10 @@ function CashBook({ fixedCategories, title }: { fixedCategories?: string[]; titl
     }
     return [...list2].reverse();
   }, [list.data, opening.data, showVoid, account, category, project, expCat, acc, from]);
-  useEffect(() => { const id = sp.get("id"); if (id && list.data) { const r = list.data.find(x => x.id === id); if (r) setOpen(r); } }, [sp, list.data]);
+  useEffect(() => {
+    const id = sp.get("id");
+    if (id && list.data) { const r = rows.find(x => x.id === id || (x.lines as Row[] | undefined)?.some(l => l.id === id)); if (r) setOpen(r); }
+  }, [sp, list.data, rows]);
   const running = !!account && !category && !project && !expCat;
   const cols: Col[] = [
     { key: "txn_date", header: "Date", render: r => fmtDate(r.txn_date) },
@@ -141,7 +146,55 @@ function CashBook({ fixedCategories, title }: { fixedCategories?: string[]; titl
   );
 }
 
+/** Opens the right window: a team wage batch (one entry, split by worker) or a single entry. */
 export function TxnDrawer({ txn, onClose }: { txn: Row | null; onClose: () => void }) {
+  return txn?.is_batch ? <BatchDrawer batch={txn} onClose={onClose} /> : <SingleTxnDrawer txn={txn} onClose={onClose} />;
+}
+
+function BatchDrawer({ batch, onClose }: { batch: Row; onClose: () => void }) {
+  const { role } = useAuth();
+  const [act, setAct] = useState<"void" | "delete" | null>(null);
+  const run = useAction((a: { action: string; reason?: string }) => rpc("batch_action", { p_batch: batch.batch_id, p_action: a.action, p_reason: a.reason ?? null }), "Payment updated");
+  const lines = (batch.lines as Row[]) ?? [];
+  const live = lines.filter(l => !l.is_void);
+  const done = () => { setAct(null); onClose(); };
+  return (
+    <Drawer open onClose={onClose} title={<span>{batch.employee_name} {batch.is_void && <Badge tone="red">Void</Badge>}</span>}
+      subtitle={`${fmtDate(batch.txn_date)} · ${batch.account_name} · ${batch.txn_no}`}
+      actions={<>
+        {batch.void_count > 0 && <button className="btn-secondary py-1.5" onClick={() => run.mutate({ action: "unvoid" }, { onSuccess: onClose })}>Un-void</button>}
+        {live.length > 0 && <button className="btn-secondary py-1.5" onClick={() => setAct("void")}>Void payment</button>}
+        <button className="btn-ghost py-1.5 text-red-600" onClick={() => setAct("delete")}>Delete</button>
+      </>}>
+      <div className="space-y-5 p-6">
+        <div className="text-3xl font-semibold tabular-nums">−{inr(batch.amount)}</div>
+        <div className="rounded-md bg-slate-50 px-3 py-2 text-sm text-ink-600">One {batch.account_type === "bank" ? "bank" : "petty cash"} entry for {lines.length} workers. Each worker's share counts in their own wage balance.</div>
+        <KV items={[["Paid from", batch.account_name], ["Mode", MODE_LABEL[batch.mode]], ["Reference", batch.reference], ["Team", batch.team_name],
+          ["For week", batch.week_start ? fmtDate(batch.week_start) : null], ["Entered by", batch.created_by_name]].filter(([, v]) => v) as [string, React.ReactNode][]} />
+        <Section title={`Split by worker (${lines.length})`}>
+          <table className="w-full text-sm">
+            <tbody>{lines.map(l => (
+              <tr key={l.id} className={cx("border-t border-slate-100", l.is_void && "text-ink-400 line-through")}>
+                <td className="px-4 py-2"><div className="font-medium">{l.employee_name}</div><div className="text-xs text-ink-500">{l.employee_code}</div></td>
+                <td className="px-4 py-2 text-ink-500">{l.txn_no}</td>
+                <td className="px-4 py-2 text-right tabular-nums">{inr(l.amount)}</td>
+              </tr>))}
+            </tbody>
+            <tfoot><tr className="border-t border-slate-200 font-semibold"><td className="px-4 py-2" colSpan={2}>Total</td><td className="px-4 py-2 text-right tabular-nums">{inr(batch.amount)}</td></tr></tfoot>
+          </table>
+        </Section>
+      </div>
+      <ReasonDialog open={act === "void"} onClose={() => setAct(null)} title="Void this payment" confirmLabel="Void" danger
+        message={<>All {live.length} workers' shares are voided together; their wage balances go back up.{role !== "md" && " The MD will be notified."}</>}
+        busy={run.isPending} onConfirm={r => run.mutate({ action: "void", reason: r }, { onSuccess: done })} />
+      <ReasonDialog open={act === "delete"} onClose={() => setAct(null)} title="Delete this payment"
+        message={<>The whole payment ({lines.length} workers) is hidden everywhere and can be restored from Audit Log → Deleted.{role !== "md" && " The MD will be notified."} Prefer <b>Void</b> for a wrong payment.</>}
+        busy={run.isPending} onConfirm={r => run.mutate({ action: "delete", reason: r }, { onSuccess: done })} />
+    </Drawer>
+  );
+}
+
+function SingleTxnDrawer({ txn, onClose }: { txn: Row | null; onClose: () => void }) {
   const { role } = useAuth();
   const { openForm } = useForms();
   const [act, setAct] = useState<"void" | "delete" | null>(null);

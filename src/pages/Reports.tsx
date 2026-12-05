@@ -9,6 +9,7 @@ import { downloadCsv } from "@/lib/csv";
 import { Select, Input, MiniField, Loading, Empty, cx } from "@/components/ui";
 import { ProjectSelect, PartySelect, AccountSelect, CategorySelect, useProjects, useAccounts, useEmployees, useTeams } from "@/components/pickers";
 import { gstSplit } from "@/components/gst";
+import { groupWageBatches } from "@/lib/batches";
 
 type Key = "pnl" | "daybook" | "account" | "payables" | "receivables" | "wages" | "purchases" | "contractor" | "party" | "expenses" | "attendance" | "materials";
 interface Def { key: Key; label: string; icon: ReactNode; fin: boolean; group: string }
@@ -171,15 +172,18 @@ function PnL({ from, to, setCsv }: P) {
   const bills = useList("v_bill_balances", { select: "id,bill_type,project_id,subtotal,tax_amount,total,retention,other_deductions,is_void,bill_date,balance", gte: { bill_date: from }, lte: { bill_date: to } });
   const wages = useList("v_wage_lines", { select: "id,project_id,wage,day_value,work_date", gte: { work_date: from }, lte: { work_date: to } });
   const adj = useList("wage_adjustments", { select: "id,project_id,kind,amount,adj_date", gte: { adj_date: from }, lte: { adj_date: to } });
-  const loading = [tx, bills, wages, adj, projects].some(q => q.isLoading);
+  const adv = useList("v_transactions", { select: "id,amount,is_void,txn_date", eq: { category: "labour_advance" }, gte: { txn_date: from }, lte: { txn_date: to } });
+  const lab = useList("v_labour_balances", { select: "employee_id,balance", order: [{ col: "employee_id" }] });
+  const loading = [tx, bills, wages, adj, projects, adv, lab].some(q => q.isLoading);
   const rows = useMemo(() => {
     const m = new Map<string, Row>();
     const get = (id: string | null) => { const k = id ?? "none"; if (!m.has(k)) { const p = (projects.data ?? []).find(x => x.id === id); m.set(k, { id: k, name: p ? `${p.name}` : "Company overhead (no project)", code: p?.code ?? "", kind: p?.kind ?? "office", contract: n((fin.data ?? []).find(f => f.project_id === id)?.contract_value), income: 0, material: 0, contractor: 0, labour: 0, expense: 0 }); } return m.get(k)!; };
     for (const t of tx.data ?? []) { if (t.is_void) continue; const r = get(t.project_id); if (t.category === "expense") r.expense += n(t.amount); else r.income += n(t.amount); }
     // costs on accrual: gross bill value (retention is still a cost, just paid later)
     for (const b of bills.data ?? []) { if (b.is_void) continue; const r = get(b.project_id); const v = n(b.subtotal) + n(b.tax_amount) - n(b.other_deductions); if (b.bill_type === "supplier") r.material += v; else r.contractor += v; }
-    for (const w of wages.data ?? []) get(w.project_id).labour += n(w.wage);
-    for (const a of adj.data ?? []) get(a.project_id).labour += a.kind === "allowance" ? n(a.amount) : -n(a.amount);
+    for (const w of wages.data ?? []) { const r = get(w.project_id); r.wages = n(r.wages) + n(w.wage); r.labour += n(w.wage); }
+    // transport allowance etc. (less deductions): its own column, still part of labour cost
+    for (const a of adj.data ?? []) { const r = get(a.project_id); const v = a.kind === "allowance" ? n(a.amount) : -n(a.amount); r.allow = n(r.allow) + v; r.labour += v; }
     return [...m.values()].map(r => ({ ...r, cost: r.material + r.contractor + r.labour + r.expense, profit: r.income - (r.material + r.contractor + r.labour + r.expense) } as Row))
       .filter(r => r.income || r.material || r.contractor || r.labour || r.expense)
       .sort((a, b) => (a.kind === "office" ? 1 : 0) - (b.kind === "office" ? 1 : 0) || b.income - a.income);
@@ -189,6 +193,8 @@ function PnL({ from, to, setCsv }: P) {
   const office = rows.filter(r => r.kind === "office");
   const sum = (list: Row[], k: string) => list.reduce((s, r) => s + n(r[k]), 0);
   const siteProfit = sum(sites, "profit"), officeCost = sum(office, "cost") - sum(office, "income");
+  const advGiven = (adv.data ?? []).filter(t => !t.is_void).reduce((t, x) => t + n(x.amount), 0);
+  const advOutstanding = (lab.data ?? []).reduce((t, x) => t + Math.max(0, -n(x.balance)), 0);
   return (
     <div>
       <RTable rows={sites} setCsv={setCsv} empty="No income or cost in this period"
@@ -197,17 +203,26 @@ function PnL({ from, to, setCsv }: P) {
           { h: "Received from client", v: r => r.income, money: true, total: true },
           { h: "Material", v: r => r.material, money: true, total: true },
           { h: "Contractors", v: r => r.contractor, money: true, total: true },
-          { h: "Labour", v: r => r.labour, money: true, total: true },
+          { h: "Labour (wages)", v: r => n(r.wages), money: true, total: true },
+          { h: "Transport & allowances", v: r => n(r.allow), money: true, total: true },
           { h: "Other expenses", v: r => r.expense, money: true, total: true },
           { h: "Total cost", v: r => r.cost, money: true, total: true },
           { h: "Profit / loss", v: r => r.profit, money: true, total: true, bold: true, cls: r => r.profit < 0 ? "text-red-600" : "text-emerald-700" },
           { h: "Margin", v: r => r.income ? `${Math.round(r.profit / r.income * 100)}%` : "—", num: false },
         ]} />
-      <div className="ml-auto max-w-md space-y-1.5 border-t border-slate-200 p-6 text-sm">
+      <div className="flex flex-col gap-6 border-t border-slate-200 p-6 text-sm md:flex-row md:items-start md:justify-between">
+      <div className="max-w-md rounded-lg border border-amber-200 bg-amber-50/60 p-4">
+        <div className="mb-2 font-semibold text-ink-900">Wage advances</div>
+        <div className="flex justify-between"><span>Given in this period</span><span className="tabular-nums">{inr(advGiven)}</span></div>
+        <div className="flex justify-between"><span>Outstanding (not yet recovered)</span><span className="tabular-nums">{inr(advOutstanding)}</span></div>
+        <div className="mt-2 text-xs text-ink-600">An advance is cash paid out early and cut from the worker's next wages. The wages are already counted in Labour, so advances are <b>not added to cost</b> again — that would count them twice.</div>
+      </div>
+      <div className="w-full max-w-md space-y-1.5">
         <div className="flex justify-between"><span>Profit from sites</span><span className="tabular-nums">{inr(siteProfit)}</span></div>
         <div className="flex justify-between"><span>Less: Head office & overhead (net)</span><span className="tabular-nums">− {inr(officeCost)}</span></div>
         <div className={cx("flex justify-between border-t border-slate-300 pt-2 text-base font-semibold", siteProfit - officeCost < 0 ? "text-red-600" : "text-emerald-700")}><span>Net profit / loss</span><span className="tabular-nums">{inr(siteProfit - officeCost)}</span></div>
-        <div className="pt-2 text-xs text-ink-500">Income is cash received from clients in the period. Material and contractor costs are bills dated in the period (including GST and retention). Labour is wages earned from attendance plus allowances. MD investment, drawings and transfers are not income or cost.</div>
+        <div className="pt-2 text-xs text-ink-500">Income is cash received from clients in the period. Material and contractor costs are bills dated in the period (including GST and retention). Labour is wages earned from attendance (split by site when a worker works at two sites in a day); transport and other allowances are shown separately. MD investment, drawings and transfers are not income or cost.</div>
+      </div>
       </div>
     </div>
   );
@@ -228,7 +243,7 @@ function DayBook({ from, to, project, account, accType, ttype, category, setCsv 
     eq: { project_id: project || undefined, account_id: account || undefined, account_type: accType || undefined, category: ttype || undefined, expense_category_id: category || undefined },
     order: [{ col: "txn_date" }, { col: "created_at" }] });
   if (list.isLoading) return <Loading />;
-  const rows = (list.data ?? []).filter(r => !r.is_void);
+  const rows = groupWageBatches((list.data ?? []).filter(r => !r.is_void));   // a team wage payment = one line
   return <RTable rows={rows} setCsv={setCsv}
     cols={[{ h: "Date", v: r => fmtDate(r.txn_date) }, { h: "No.", v: r => r.txn_no }, { h: "Type", v: r => CATEGORY_LABEL[r.category] },
       { h: "Party / worker / category", v: r => r.party_name ?? r.employee_name ?? r.expense_category ?? r.team_name ?? "" }, { h: "Project", v: r => r.project_code },
@@ -240,13 +255,13 @@ function DayBook({ from, to, project, account, accType, ttype, category, setCsv 
 function AccountStatement({ from, to, account, setCsv }: P) {
   const accounts = useAccounts();
   const acc = (accounts.data ?? []).find(a => a.id === account);
-  const all = useList("v_transactions", { select: "id,txn_no,txn_date,category,direction,amount,is_void,party_name,employee_name,expense_category,description,project_code,reference,created_at", eq: { account_id: account }, lte: { txn_date: to }, order: [{ col: "txn_date" }, { col: "created_at" }], enabled: !!account });
+  const all = useList("v_transactions", { select: "id,txn_no,txn_date,category,direction,amount,is_void,party_name,employee_name,expense_category,description,project_code,reference,created_at,batch_id,team_name,week_start,employee_code", eq: { account_id: account }, lte: { txn_date: to }, order: [{ col: "txn_date" }, { col: "created_at" }], enabled: !!account });
   if (!account) return <Empty title="Choose a bank or petty cash account" />;
   if (all.isLoading || !acc) return <Loading />;
   const live = (all.data ?? []).filter(r => !r.is_void);
   const opening = n(acc.opening_balance) + live.filter(r => r.txn_date < from).reduce((s, r) => s + (r.direction === "in" ? n(r.amount) : -n(r.amount)), 0);
   let bal = opening;
-  const rows = live.filter(r => r.txn_date >= from).map(r => { bal += r.direction === "in" ? n(r.amount) : -n(r.amount); return { ...r, bal }; });
+  const rows = groupWageBatches(live.filter(r => r.txn_date >= from)).map(r => { bal += r.direction === "in" ? n(r.amount) : -n(r.amount); return { ...r, bal } as Row; });
   return (
     <div>
       <div className="flex justify-between border-b border-slate-100 bg-slate-50 px-6 py-2 text-sm"><span>{acc.name} — opening balance</span><b className="tabular-nums">{inr(opening)}</b></div>
@@ -396,8 +411,13 @@ function AttendanceSummary({ from, to, project, team, setCsv }: P) {
       if (!a.length) continue;
       const bySite = [...new Set(a.map(x => x.project_id))].map(id => (projects.data ?? []).find(p => p.id === id)?.code).filter(Boolean).join(", ");
       out.push({ code: e.code, name: e.name, team: (teams.data ?? []).find(t => t.id === e.team_id)?.name ?? "", sites: bySite,
-        present: a.filter(x => !x.is_leave && n(x.day_value) > 0).length, half: a.filter(x => n(x.day_value) === 0.5).length, ot: a.filter(x => n(x.day_value) > 1).length,
-        absent: a.filter(x => !x.is_leave && n(x.day_value) === 0).length, leave: a.filter(x => x.is_leave).length, days: a.reduce((s, x) => s + n(x.day_value), 0) });
+        ...(() => {
+          const byDay = new Map<string, { dv: number; leave: boolean }>();
+          for (const x of a) { const c = byDay.get(x.work_date) ?? { dv: 0, leave: false }; c.dv += n(x.day_value); c.leave = c.leave || x.is_leave; byDay.set(x.work_date, c); }
+          const d = [...byDay.values()];
+          return { present: d.filter(x => !x.leave && x.dv > 0).length, half: d.filter(x => x.dv === 0.5).length, ot: d.filter(x => x.dv > 1).length,
+            absent: d.filter(x => !x.leave && x.dv === 0).length, leave: d.filter(x => x.leave).length, days: d.reduce((s, x) => s + x.dv, 0) };
+        })() });
     }
     return out;
   }, [emps.data, teams.data, att.data, projects.data, team]);

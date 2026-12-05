@@ -271,6 +271,51 @@ console.log("\n12. Search");
 check("Search finds project by code", (await must("sup", "SELECT * FROM search_all('check-24')")).some(r => r.kind === "project"));
 check("Supervisor search does not return bills", !(await must("sup", "SELECT * FROM search_all('BILL')")).some(r => r.kind === "bill"));
 
+console.log("\n13. Two sites in one day, and team wage batches (03 Dec feedback)");
+{
+  const d = "2026-12-14";
+  const day = async (e) => must("acc", "SELECT p.code, a.day_value, a.is_leave FROM attendance a JOIN projects p ON p.id=a.project_id WHERE a.employee_id=$1 AND a.work_date=$2 AND a.deleted_at IS NULL ORDER BY p.code", [e, d]);
+  await must("sup", "SELECT save_attendance($1)", [J([{ employee_id: W[0], project_id: proj.id, work_date: d, day_value: 1 }])]);
+  await must("sup", "SELECT save_attendance($1)", [J([{ employee_id: W[0], project_id: otherProj.id, work_date: d, day_value: 0.5 }])]);
+  let rows = await day(W[0]);
+  check("Worker can be 1 day at Site A + 0.5 at Site B", rows.length === 2 && rows.map(r => num(r.day_value)).sort().join() === "0.5,1", J(rows));
+  const wl = await must("acc", "SELECT p.code, l.wage FROM v_wage_lines l JOIN projects p ON p.id=l.project_id WHERE l.employee_id=$1 AND l.work_date=$2 ORDER BY p.code", [W[0], d]);
+  const wA = num(wl.find(r => r.code === "CHECK-241126")?.wage), wB = num(wl.find(r => r.code === "SHED-DK")?.wage);
+  check("Wage cost split by site: Site B gets half of Site A (1 day vs 0.5)", wl.length === 2 && wA > 0 && Math.abs(wB * 2 - wA) < 0.01, J(wl));
+  await must("sup", "SELECT save_attendance($1)", [J([{ employee_id: W[0], project_id: otherProj.id, work_date: d, day_value: 1 }])]);
+  rows = await day(W[0]);
+  check("Re-marking Site B updates its entry (not a third one)", rows.length === 2 && num(rows.find(r => r.code === "SHED-DK").day_value) === 1);
+  check("Total over 2 days in one day is blocked", !!(await as("sup", "SELECT save_attendance($1)", [J([{ employee_id: W[0], project_id: otherProj.id, work_date: d, day_value: 1.5 }])])).error);
+  check("Leave while present at two sites is blocked", !!(await as("sup", "SELECT save_attendance($1)", [J([{ employee_id: W[0], project_id: proj.id, work_date: d, is_leave: true }])])).error);
+  const sk = await one("sup", "SELECT save_attendance($1, false) r", [J([{ employee_id: W[0], project_id: proj.id, work_date: d, day_value: 1 }])]);
+  check("Mark-all (no overwrite) skips a worker already marked", sk.r.skipped === 1);
+  await must("sup", "SELECT save_attendance($1)", [J([{ employee_id: W[0], project_id: proj.id, work_date: d, day_value: 1, replace_day: true }])]);
+  rows = await day(W[0]);
+  check("Mark-all with overwrite leaves one entry for the day", rows.length === 1 && rows[0].code === "CHECK-241126");
+  // leave elsewhere, then present at a site → replaces the leave
+  await must("sup", "SELECT save_attendance($1)", [J([{ employee_id: W[1], project_id: otherProj.id, work_date: d, is_leave: true }])]);
+  await must("sup", "SELECT save_attendance($1)", [J([{ employee_id: W[1], project_id: proj.id, work_date: d, day_value: 1 }])]);
+  rows = await day(W[1]);
+  check("Present mark replaces a leave entry for the day", rows.length === 1 && rows[0].code === "CHECK-241126" && num(rows[0].day_value) === 1 && !rows[0].is_leave, J(rows));
+  const ws = await must("acc", "SELECT employee_id, days, day_projects FROM get_wage_sheet('2026-12-13', NULL, NULL) WHERE employee_id=$1", [W[0]]);
+  check("Wage sheet shows the day once", ws.length === 1);
+  const dash = (await one("md", "SELECT get_dashboard() d")).d;
+  check("Dashboard counts workers, not entries", typeof dash.today_attendance.present === "number");
+
+  // team payment = one batch
+  const bid = (await one("acc", "SELECT pay_wages($1,$2,NULL,'cash',NULL,$3,$4) b", [petty.id, d, team.id, J([{ employee_id: W[2], amount: 100 }, { employee_id: W[3], amount: 200 }, { employee_id: W[4], amount: 300 }])])).b;
+  const bt = await must("acc", "SELECT amount FROM transactions WHERE batch_id=$1 AND NOT is_void", [bid]);
+  check("Team payment saved as one batch of 3 workers (₹600)", bt.length === 3 && bt.reduce((t, r) => t + num(r.amount), 0) === 600);
+  const before = num((await one("acc", "SELECT balance FROM v_account_balances WHERE id=$1", [petty.id])).balance);
+  check("Batch void needs a reason", !!(await as("acc", "SELECT batch_action($1,'void','')", [bid])).error);
+  await must("acc", "SELECT batch_action($1,'void','Paid twice')", [bid]);
+  const after = num((await one("acc", "SELECT balance FROM v_account_balances WHERE id=$1", [petty.id])).balance);
+  check("Voiding the batch voids all 3 lines (petty +₹600)", Math.abs(after - before - 600) < 0.01 && (await must("acc", "SELECT 1 FROM transactions WHERE batch_id=$1 AND NOT is_void", [bid])).length === 0);
+  await must("acc", "SELECT batch_action($1,'unvoid')", [bid]);
+  check("Un-void brings the batch back", (await must("acc", "SELECT 1 FROM transactions WHERE batch_id=$1 AND NOT is_void", [bid])).length === 3);
+  check("Supervisor cannot void a batch", !!(await as("sup", "SELECT batch_action($1,'void','x')", [bid])).error);
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) { console.log("\nFailures:\n - " + failures.join("\n - ")); }
 await pool.end();

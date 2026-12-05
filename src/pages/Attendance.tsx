@@ -13,6 +13,19 @@ import { toast } from "@/components/toast";
 
 type View = "sheet" | "wages" | "month";
 
+/** All of a worker's entries for one day (one per site), summed: day_value = total, is_leave = whole-day leave. */
+function buildDayMap(rows: Row[] | undefined) {
+  const m = new Map<string, Row>();
+  for (const a of rows ?? []) {
+    const k = a.employee_id + a.work_date;
+    const c = m.get(k) ?? { day_value: 0, is_leave: false, entries: [] as Row[] };
+    c.day_value = n(c.day_value) + n(a.day_value); c.is_leave = c.is_leave || a.is_leave; c.entries.push(a);
+    m.set(k, c);
+  }
+  return m;
+}
+const markOf = (r?: Row) => !r ? "" : r.is_leave ? "L" : n(r.day_value) === 0 ? "A" : n(r.day_value) === 0.5 ? "½" : qty(r.day_value);
+
 export function AttendancePage() {
   const { role } = useAuth();
   const fin = can.money(role);
@@ -80,11 +93,13 @@ function WeekSheet({ week, projectId, teamId, rules }: { week: string; projectId
   const projects = useProjects();
   const att = useList("attendance", { select: "id,employee_id,project_id,work_date,in_time,out_time,day_value,is_leave,notes", gte: { work_date: week }, lte: { work_date: addDays(week, 6) } });
   const [q, setQ] = useState("");
-  const [cell, setCell] = useState<{ emp: Row; date: string; rec?: Row } | null>(null);
+  const [cell, setCell] = useState<{ emp: Row; date: string; rec?: Row; others: Row[] } | null>(null);
   const [markAll, setMarkAll] = useState(false);
   const projCode = (id: string) => (projects.data ?? []).find(p => p.id === id)?.code ?? "";
   const teamName = (id: string) => (teams.data ?? []).find(t => t.id === id)?.name ?? "No team";
-  const map = useMemo(() => { const m = new Map<string, Row>(); for (const a of att.data ?? []) m.set(a.employee_id + a.work_date, a); return m; }, [att.data]);
+  const map = useMemo(() => buildDayMap(att.data), [att.data]);
+  const here = (empId: string, d: string) => (map.get(empId + d)?.entries as Row[] | undefined)?.find(e => e.project_id === projectId);
+  const elsewhere = (empId: string, d: string) => ((map.get(empId + d)?.entries as Row[] | undefined) ?? []).filter(e => e.project_id !== projectId);
   const workers = useMemo(() => (emps.data ?? [])
     .filter(e => (e.active || (att.data ?? []).some(a => a.employee_id === e.id)) && (!teamId || e.team_id === teamId)
       && (!q || `${e.name} ${e.code}`.toLowerCase().includes(q.toLowerCase())))
@@ -95,7 +110,7 @@ function WeekSheet({ week, projectId, teamId, rules }: { week: string; projectId
   if (!projectId) return <Empty title="Choose the site you are marking attendance for" hint="Every attendance entry is saved against a project / site so labour cost goes to the right project. Use “Head Office” for office staff." />;
   const grouped: [string, Row[]][] = [];
   for (const w of workers) { const t = teamName(w.team_id); const g = grouped.find(x => x[0] === t); if (g) g[1].push(w); else grouped.push([t, [w]]); }
-  const dayTotal = (d: string) => workers.reduce((s, w) => s + n(map.get(w.id + d)?.day_value), 0);
+  const dayTotal = (d: string) => workers.reduce((s, w) => s + n(here(w.id, d)?.day_value), 0);
   return (
     <div>
       <div className="no-print flex flex-wrap items-center gap-2 px-4 py-3 md:px-6">
@@ -104,7 +119,7 @@ function WeekSheet({ week, projectId, teamId, rules }: { week: string; projectId
         <div className="hidden md:block"><Legend /></div>
         <button className="btn-primary w-full justify-center md:w-auto" onClick={() => setMarkAll(true)}><CheckCheck className="h-4 w-4" /> Mark all present</button>
       </div>
-      {workers.length > 0 && <MobileDay days={days} workers={workers} map={map} projectId={projectId} teamName={teamName} projCode={projCode} onOpen={(emp, date, rec) => setCell({ emp, date, rec })} />}
+      {workers.length > 0 && <MobileDay days={days} workers={workers} map={map} projectId={projectId} teamName={teamName} projCode={projCode} onOpen={(emp, date) => setCell({ emp, date, rec: here(emp.id, date), others: elsewhere(emp.id, date) })} />}
       {workers.length === 0 ? <Empty title="No workers" hint="Add workers in Masters → Workers." /> : (
         <div className="hidden overflow-x-auto px-6 pb-8 md:block">
           <table className="w-full min-w-[900px] border-separate border-spacing-0 rounded-lg border border-slate-200">
@@ -116,32 +131,36 @@ function WeekSheet({ week, projectId, teamId, rules }: { week: string; projectId
                     <div>{dayName(d)}</div><div className="text-[15px] font-semibold normal-case tracking-normal text-ink-900">{dayNum(d)}</div>
                   </th>
                 ))}
-                <th className="th text-right">Days</th>
+                <th className="th text-right" title="Days at this site">Days here</th>
               </tr>
             </thead>
             <tbody>
               {grouped.map(([team, list]) => (
                 <FragmentRows key={team} team={team} count={list.length}>
                   {list.map(w => {
-                    const total = days.reduce((s, d) => s + n(map.get(w.id + d)?.day_value), 0);
+                    const total = days.reduce((s, d) => s + n(here(w.id, d)?.day_value), 0);
                     return (
                       <tr key={w.id} className="hover:bg-slate-50/60">
                         <td className="td sticky left-0 z-[1] bg-white py-2"><div className="font-medium">{w.name}</div><div className="text-xs text-ink-500">{w.code}{w.designation ? ` · ${w.designation}` : ""}{!w.active && " · inactive"}</div></td>
                         {days.map(d => {
-                          const r = map.get(w.id + d);
-                          const other = r && r.project_id !== projectId;
+                          const r = here(w.id, d);
+                          const oth = elsewhere(w.id, d);
+                          const othText = oth.map(o => `${markOf(o)} ${projCode(o.project_id)}`).join(" · ");
+                          const shown = r ?? oth[0];
+                          const onlyOther = !r && oth.length > 0;
                           return (
                             <td key={d} className="td p-1 text-center">
-                              <button onClick={() => setCell({ emp: w, date: d, rec: r })}
-                                title={r ? `${projCode(r.project_id)} ${r.in_time ?? ""}${r.out_time ? "–" + r.out_time : ""}${r.notes ? " · " + r.notes : ""}` : "Click to mark"}
+                              <button onClick={() => setCell({ emp: w, date: d, rec: r, others: oth })}
+                                title={[r ? `${projCode(r.project_id)} ${r.in_time ?? ""}${r.out_time ? "–" + r.out_time : ""}${r.notes ? " · " + r.notes : ""}` : "", oth.length ? `Also: ${othText}` : "", !r && !oth.length ? "Click to mark" : ""].filter(Boolean).join("\n")}
                                 className={cx("h-11 w-full rounded-md border text-sm font-semibold transition",
-                                  !r ? "border-dashed border-slate-200 text-ink-300 hover:border-brand-300 hover:bg-brand-50"
-                                    : r.is_leave ? "border-amber-200 bg-amber-50 text-amber-700"
-                                    : n(r.day_value) === 0 ? "border-red-200 bg-red-50 text-red-600"
-                                    : other ? "border-slate-200 bg-slate-100 text-ink-600"
-                                    : n(r.day_value) > 1 ? "border-violet-200 bg-violet-50 text-violet-700" : "border-emerald-200 bg-emerald-50 text-emerald-700")}>
-                                {!r ? "+" : r.is_leave ? "L" : n(r.day_value) === 0 ? "A" : n(r.day_value) === 0.5 ? "½" : qty(r.day_value)}
-                                {other && <div className="-mt-0.5 truncate px-0.5 text-[9.5px] font-normal">{projCode(r.project_id)}</div>}
+                                  !shown ? "border-dashed border-slate-200 text-ink-300 hover:border-brand-300 hover:bg-brand-50"
+                                    : shown.is_leave ? "border-amber-200 bg-amber-50 text-amber-700"
+                                    : n(shown.day_value) === 0 ? "border-red-200 bg-red-50 text-red-600"
+                                    : onlyOther ? "border-slate-200 bg-slate-100 text-ink-600"
+                                    : n(shown.day_value) > 1 ? "border-violet-200 bg-violet-50 text-violet-700" : "border-emerald-200 bg-emerald-50 text-emerald-700")}>
+                                {!shown ? "+" : markOf(shown)}
+                                {onlyOther && <div className="-mt-0.5 truncate px-0.5 text-[9.5px] font-normal">{projCode(shown.project_id)}</div>}
+                                {r && oth.length > 0 && <div className="-mt-0.5 truncate px-0.5 text-[9.5px] font-normal">+{othText}</div>}
                               </button>
                             </td>
                           );
@@ -163,7 +182,7 @@ function WeekSheet({ week, projectId, teamId, rules }: { week: string; projectId
           </table>
         </div>
       )}
-      <CellEditor cell={cell} projectId={projectId} onClose={() => setCell(null)} fin={fin} rules={rules} />
+      <CellEditor cell={cell} projectId={projectId} onClose={() => setCell(null)} fin={fin} rules={rules} projCode={projCode} />
       <MarkAllDialog open={markAll} onClose={() => setMarkAll(false)} days={days} workers={workers} projectId={projectId} existing={map} />
     </div>
   );
@@ -172,7 +191,7 @@ function WeekSheet({ week, projectId, teamId, rules }: { week: string; projectId
 /** Phone view: one day at a time, big tap targets. Same save_attendance RPC as the grid. */
 function MobileDay({ days, workers, map, projectId, teamName, projCode, onOpen }: {
   days: string[]; workers: Row[]; map: Map<string, Row>; projectId: string; teamName: (id: string) => string; projCode: (id: string) => string;
-  onOpen: (emp: Row, date: string, rec?: Row) => void;
+  onOpen: (emp: Row, date: string) => void;
 }) {
   const [day, setDay] = useState(() => days.includes(todayISO()) ? todayISO() : days[0]);
   useEffect(() => { if (!days.includes(day)) setDay(days.includes(todayISO()) ? todayISO() : days[0]); }, [days, day]);
@@ -192,14 +211,15 @@ function MobileDay({ days, workers, map, projectId, teamName, projCode, onOpen }
       <div className="mb-2 text-xs text-ink-500">{marked} of {workers.length} marked for {fmtDate(day)}</div>
       <div className="divide-y divide-slate-100 rounded-lg border border-slate-200">
         {workers.map(w => {
-          const r = map.get(w.id + day);
+          const all = (map.get(w.id + day)?.entries as Row[] | undefined) ?? [];
+          const r = all.find(e => e.project_id === projectId);
+          const oth = all.filter(e => e.project_id !== projectId);
           const cur = !r ? null : r.is_leave ? "L" : n(r.day_value) === 0 ? "A" : n(r.day_value) === 0.5 ? "½" : n(r.day_value) > 1 ? "1.5" : "P";
-          const other = r && r.project_id !== projectId;
           return (
             <div key={w.id} className="px-3 py-2.5">
               <div className="mb-1.5 flex items-baseline justify-between gap-2">
-                <button className="min-w-0 truncate text-left text-sm font-medium" onClick={() => onOpen(w, day, r)}>{w.name}</button>
-                <span className="shrink-0 text-[11px] text-ink-400">{other ? `at ${projCode(r!.project_id)}` : teamName(w.team_id)}</span>
+                <button className="min-w-0 truncate text-left text-sm font-medium" onClick={() => onOpen(w, day)}>{w.name}</button>
+                <span className={cx("shrink-0 text-[11px]", oth.length ? "font-medium text-violet-700" : "text-ink-400")}>{oth.length ? `also ${oth.map(o => `${markOf(o)} ${projCode(o.project_id)}`).join(", ")}` : teamName(w.team_id)}</span>
               </div>
               <div className="grid grid-cols-5 gap-1.5">
                 {opts.map(([l, dv, leave, bg]) => (
@@ -211,7 +231,7 @@ function MobileDay({ days, workers, map, projectId, teamName, projCode, onOpen }
           );
         })}
       </div>
-      <div className="mt-2 text-[11px] text-ink-400">P = present · ½ = half day · 1.5 = overtime · A = absent · L = leave. Tap a name to enter in/out time or a note.</div>
+      <div className="mt-2 text-[11px] text-ink-400">P = present · ½ = half day · 1.5 = overtime · A = absent · L = leave. A worker at two sites: mark ½ here and ½ (or 1) at the other site. Tap a name for in/out time or a note.</div>
     </div>
   );
 }
@@ -231,7 +251,7 @@ function Legend() {
   </div>;
 }
 
-function CellEditor({ cell, projectId, onClose, fin, rules }: { cell: { emp: Row; date: string; rec?: Row } | null; projectId: string; onClose: () => void; fin: boolean; rules?: Row }) {
+function CellEditor({ cell, projectId, onClose, fin, rules, projCode }: { cell: { emp: Row; date: string; rec?: Row; others: Row[] } | null; projectId: string; onClose: () => void; fin: boolean; rules?: Row; projCode: (id: string) => string }) {
   const [f, setF] = useState<Row>({});
   const [del, setDel] = useState(false);
   useEffect(() => {
@@ -242,9 +262,12 @@ function CellEditor({ cell, projectId, onClose, fin, rules }: { cell: { emp: Row
   const r = { fullDay: n(rules?.full_day_hours ?? 8), otDay: n(rules?.ot_day_hours ?? 12), halfDay: n(rules?.half_day_hours ?? 4) };
   const computed = f.in_time && f.out_time ? dayValue(f.in_time, f.out_time, r) : null;
   const warn = timeWarning(f.in_time, f.out_time);
-  const save = useAction((v: Row) => rpc("save_attendance", { p_rows: [{ employee_id: cell!.emp.id, work_date: cell!.date, ...v }], p_overwrite: true }));
+  // editing this site's entry → send its id (changing the Site moves it); a new mark → this site only
+  const save = useAction((v: Row) => rpc("save_attendance", { p_rows: [{ employee_id: cell!.emp.id, work_date: cell!.date, id: cell!.rec?.id ?? null, ...v }], p_overwrite: true }));
   const remove = useAction((reason: string) => rpc("soft_delete", { p_table: "attendance", p_id: cell!.rec!.id, p_reason: reason }), "Entry removed");
   if (!cell) return null;
+  const othersPresent = cell.others.filter(o => n(o.day_value) > 0);
+  const othersTotal = othersPresent.reduce((t, o) => t + n(o.day_value), 0);
   const quick = (dv: number, leave = false) => save.mutate({ project_id: f.project_id, day_value: dv, is_leave: leave, in_time: null, out_time: null, notes: f.notes || null }, { onSuccess: onClose });
   return (
     <>
@@ -258,14 +281,20 @@ function CellEditor({ cell, projectId, onClose, fin, rules }: { cell: { emp: Row
           </button>
         </>}>
         <div className="space-y-4">
+          {cell.others.length > 0 && (
+            <div className="rounded-md border border-violet-200 bg-violet-50 px-3 py-2 text-sm text-violet-800">
+              Also on this day: {cell.others.map(o => `${projCode(o.project_id)} ${o.is_leave ? "leave" : n(o.day_value) === 0 ? "absent" : qty(o.day_value) + " day"}`).join(", ")}.
+              {othersPresent.length > 0 && <> Marking here <b>adds</b> this site's share (total for the day up to 2). Leave / absent is for the whole day, so remove the other entry first.</>}
+            </div>
+          )}
           <Field label="Site"><ProjectSelect value={f.project_id ?? ""} onChange={v => setF({ ...f, project_id: v })} onlyOpen /></Field>
           <div>
             <div className="label">Quick mark</div>
             <div className="grid grid-cols-6 gap-1.5">
               {[["Absent", 0], ["½ day", 0.5], ["Full", 1], ["1.5", 1.5], ["2", 2]].map(([l, v]) => (
-                <button key={l} disabled={save.isPending} onClick={() => quick(v as number)} className={cx("rounded-md border px-1 py-2 text-xs font-semibold hover:border-brand-500 hover:bg-brand-50", !f.is_leave && n(f.day_value) === v && !f.in_time ? "border-brand-500 bg-brand-50 text-brand-700" : "border-slate-300")}>{l}</button>
+                <button key={l} disabled={save.isPending || (v === 0 ? othersPresent.length > 0 : othersTotal + (v as number) > 2)} onClick={() => quick(v as number)} className={cx("rounded-md border px-1 py-2 text-xs font-semibold hover:border-brand-500 hover:bg-brand-50 disabled:opacity-40", !f.is_leave && n(f.day_value) === v && !f.in_time ? "border-brand-500 bg-brand-50 text-brand-700" : "border-slate-300")}>{l}</button>
               ))}
-              <button disabled={save.isPending} onClick={() => quick(0, true)} className={cx("rounded-md border px-1 py-2 text-xs font-semibold hover:border-amber-500 hover:bg-amber-50", f.is_leave ? "border-amber-500 bg-amber-50 text-amber-700" : "border-slate-300")}>Leave</button>
+              <button disabled={save.isPending || othersPresent.length > 0} onClick={() => quick(0, true)} className={cx("rounded-md border px-1 py-2 text-xs font-semibold hover:border-amber-500 hover:bg-amber-50", f.is_leave ? "border-amber-500 bg-amber-50 text-amber-700" : "border-slate-300")}>Leave</button>
             </div>
           </div>
           <div className="rounded-lg border border-slate-200 p-3">
@@ -303,7 +332,7 @@ function MarkAllDialog({ open, onClose, days, workers, projectId, existing }: { 
   const newCells = sel.reduce((s, d) => s + picked.filter(w => !existing.has(w.id + d)).length, 0);
   const existCells = sel.reduce((s, d) => s + picked.filter(w => existing.has(w.id + d)).length, 0);
   const save = useAction(() => rpc<Row>("save_attendance", {
-    p_rows: sel.flatMap(d => picked.map(w => ({ employee_id: w.id, project_id: projectId, work_date: d, in_time: inT || null, out_time: outT || null, day_value: inT && outT ? null : n(dv), is_leave: false }))),
+    p_rows: sel.flatMap(d => picked.map(w => ({ employee_id: w.id, project_id: projectId, work_date: d, in_time: inT || null, out_time: outT || null, day_value: inT && outT ? null : n(dv), is_leave: false, replace_day: overwrite }))),
     p_overwrite: overwrite,
   }), (r: Row) => `Saved: ${r.inserted} new, ${r.updated} updated, ${r.skipped} kept as they were`);
   return (
@@ -364,7 +393,7 @@ function WageSheet({ week, projectId, teamId }: { week: string; projectId: strin
             <thead><tr>
               <th className="th">Worker</th>
               {days.map(d => <th key={d} className="th text-center">{dayName(d)}<br /><span className="normal-case">{dayNum(d)}</span></th>)}
-              <th className="th text-right">Days</th><th className="th text-right">Earned</th><th className="th text-right">Bus/Allow.</th><th className="th text-right">Advance</th>
+              <th className="th text-right">Days</th><th className="th text-right">Earned</th><th className="th text-right" title="Transport allowance and other allowances, less deductions">Transport<br />Allowance</th><th className="th text-right">Advance</th>
               <th className="th text-right">Paid</th><th className="th text-right">Prev. bal.</th><th className="th text-right">Balance</th><th className="th no-print" />
             </tr></thead>
             <tbody>
@@ -438,26 +467,37 @@ function TeamPayDialog({ open, onClose, rows, week, teamId }: { open: boolean; o
 
 function AdjustmentDialog({ row, week, projectId, onClose }: { row: Row | null; week: string; projectId: string; onClose: () => void }) {
   const [f, setF] = useState<Row>({});
-  useEffect(() => { if (row) setF({ kind: "allowance", label: "Bus/Petrol", amount: "", adj_date: addDays(week, 6) > todayISO() ? todayISO() : addDays(week, 6), notes: "" }); }, [row, week]);
+  const projects = useProjects();
+  // default site = the filter, else the site the worker worked at most this week
+  const mainSite = (r: Row) => {
+    if (projectId) return projectId;
+    const codes = ((r.day_projects ?? []) as (string | null)[]).flatMap(c => (c ?? "").split(",")).filter(Boolean);
+    const top = codes.sort((a, b) => codes.filter(x => x === b).length - codes.filter(x => x === a).length)[0];
+    return (projects.data ?? []).find(p => p.code === top)?.id ?? "";
+  };
+  useEffect(() => { if (row) setF({ kind: "allowance", label: "Transport Allowance", amount: "", project_id: mainSite(row), adj_date: addDays(week, 6) > todayISO() ? todayISO() : addDays(week, 6), notes: "" }); },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [row, week, projects.data]);
   const list = useList("wage_adjustments", { eq: { employee_id: row?.employee_id }, gte: { adj_date: week }, lte: { adj_date: addDays(week, 6) }, enabled: !!row });
-  const save = useAction(() => insertRow("wage_adjustments", { employee_id: row!.employee_id, project_id: projectId || null, adj_date: f.adj_date, kind: f.kind, label: f.label, amount: n(f.amount), notes: f.notes || null }), "Saved");
+  const save = useAction(() => insertRow("wage_adjustments", { employee_id: row!.employee_id, project_id: f.project_id || null, adj_date: f.adj_date, kind: f.kind, label: f.label, amount: n(f.amount), notes: f.notes || null }), "Saved");
   const del = useAction((id: string) => rpc("soft_delete", { p_table: "wage_adjustments", p_id: id, p_reason: "Removed from wage sheet" }), "Removed");
   if (!row) return null;
   return (
-    <Modal open={!!row} onClose={onClose} width="max-w-md" title={`Allowance / deduction · ${row.name}`}
+    <Modal open={!!row} onClose={onClose} width="max-w-md" title={`Transport allowance / deduction · ${row.name}`}
       footer={<><button className="btn-secondary" onClick={onClose}>Close</button><button className="btn-primary" disabled={n(f.amount) <= 0 || save.isPending} onClick={() => save.mutate(undefined, { onSuccess: () => setF({ ...f, amount: "" }) })}><Plus className="h-4 w-4" /> Add</button></>}>
       <div className="space-y-3">
         {(list.data ?? []).map(a => (
           <div key={a.id} className="flex items-center justify-between rounded-md bg-slate-50 px-3 py-2 text-sm">
-            <span>{fmtDate(a.adj_date)} · {a.label} <Badge tone={a.kind === "allowance" ? "green" : "red"}>{a.kind}</Badge></span>
+            <span>{fmtDate(a.adj_date)} · {a.label} <Badge tone={a.kind === "allowance" ? "green" : "red"}>{a.kind}</Badge>{a.project_id && <span className="ml-1 text-xs text-ink-500">{(projects.data ?? []).find(p => p.id === a.project_id)?.code}</span>}</span>
             <span className="flex items-center gap-3 tabular-nums">{inr(a.amount)}<button className="text-xs text-red-600 hover:underline" onClick={() => del.mutate(a.id)}>remove</button></span>
           </div>
         ))}
         <div className="grid grid-cols-2 gap-3">
           <Field label="Type"><Select value={f.kind} onChange={e => setF({ ...f, kind: e.target.value })}><option value="allowance">Allowance (adds to pay)</option><option value="deduction">Deduction (reduces pay)</option></Select></Field>
-          <Field label="For"><Input value={f.label ?? ""} onChange={e => setF({ ...f, label: e.target.value })} list="adj-labels" /><datalist id="adj-labels"><option value="Bus/Petrol" /><option value="Food" /><option value="Room rent" /><option value="Fine" /><option value="Tools damage" /></datalist></Field>
+          <Field label="For"><Input value={f.label ?? ""} onChange={e => setF({ ...f, label: e.target.value })} list="adj-labels" /><datalist id="adj-labels"><option value="Transport Allowance" /><option value="Food" /><option value="Room rent" /><option value="Fine" /><option value="Tools damage" /></datalist></Field>
           <Field label="Amount"><MoneyInput value={f.amount ?? ""} onChange={v => setF({ ...f, amount: v })} /></Field>
           <Field label="Date"><Input type="date" value={f.adj_date ?? ""} min={week} max={addDays(week, 6)} onChange={e => setF({ ...f, adj_date: e.target.value })} /></Field>
+          <Field label="Project / site" className="col-span-2" hint="The cost goes to this site in the P&L."><ProjectSelect value={f.project_id ?? ""} onChange={v => setF({ ...f, project_id: v })} /></Field>
         </div>
       </div>
     </Modal>
@@ -471,7 +511,7 @@ function MonthRegister({ month, projectId, teamId, fin }: { month: string; proje
   const att = useList("attendance", { select: "employee_id,project_id,work_date,day_value,is_leave", gte: { work_date: start }, lte: { work_date: end }, eq: projectId ? { project_id: projectId } : {} });
   const wages = useList("v_wage_lines", { select: "employee_id,wage,work_date,project_id", gte: { work_date: start }, lte: { work_date: end }, eq: projectId ? { project_id: projectId } : {}, enabled: fin });
   const emps = useEmployees();
-  const map = useMemo(() => { const m = new Map<string, Row>(); for (const a of att.data ?? []) m.set(a.employee_id + a.work_date, a); return m; }, [att.data]);
+  const map = useMemo(() => buildDayMap(att.data), [att.data]);
   const wageBy = useMemo(() => { const m = new Map<string, number>(); for (const w of wages.data ?? []) m.set(w.employee_id, (m.get(w.employee_id) ?? 0) + n(w.wage)); return m; }, [wages.data]);
   const list = (emps.data ?? []).filter(e => (!teamId || e.team_id === teamId) && (att.data ?? []).some(a => a.employee_id === e.id));
   if (att.isLoading) return <Loading />;

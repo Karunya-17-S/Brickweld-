@@ -1,3 +1,4 @@
+import { groupWageBatches } from "@/lib/batches";
 import { useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Pencil, Plus, ArrowLeft } from "lucide-react";
@@ -165,7 +166,7 @@ function VariationsTab({ projectId }: { projectId: string }) {
 export function TxnTab({ projectId, categories, action }: { projectId?: string; categories?: string[]; action?: React.ReactNode }) {
   const list = useList("v_transactions", { eq: projectId ? { project_id: projectId } : {}, inList: categories ? { category: categories } : {}, order: [{ col: "txn_date", asc: false }, { col: "created_at", asc: false }] });
   return (
-    <DataTable rows={list.data} loading={list.isLoading} exportName="transactions" toolbar={action} rowClass={r => r.is_void ? "opacity-50 line-through" : undefined}
+    <DataTable rows={groupWageBatches(list.data ?? [])} loading={list.isLoading} exportName="transactions" toolbar={action} rowClass={r => r.is_void ? "opacity-50 line-through" : undefined}
       cols={[
         { key: "txn_date", header: "Date", render: r => fmtDate(r.txn_date) }, { key: "txn_no", header: "No." },
         { key: "category", header: "Type", value: r => CATEGORY_LABEL[r.category], render: r => <>{CATEGORY_LABEL[r.category]}{r.is_void && <Badge>Void</Badge>}</> },
