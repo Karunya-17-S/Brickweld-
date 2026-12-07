@@ -252,6 +252,7 @@ export function BillsTable({ rows, loading, onOpen }: { rows: Row[] | undefined;
       cols={[
         { key: "bill_date", header: "Date", render: r => fmtDate(r.bill_date) },
         { key: "bill_no", header: "Bill", render: r => <div><div className={cx("font-medium", onOpen && "link")}>{r.bill_no}</div>{r.vendor_ref && <div className="text-xs text-ink-500">Ref {r.vendor_ref}</div>}</div> },
+        { key: "vendor_ref", header: "Supplier bill no.", render: r => r.vendor_ref ?? <span className="text-amber-600">not entered</span> },
         { key: "party_name", header: "Party" }, { key: "project_code", header: "Project" },
         { key: "source", header: "From", value: r => r.grn_no ?? r.wo_no ?? "Manual" },
         { key: "total", header: "Amount", money: true, total: true, value: r => r.is_void ? 0 : n(r.total) },

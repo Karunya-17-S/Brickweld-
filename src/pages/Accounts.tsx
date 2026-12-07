@@ -65,12 +65,13 @@ function Overview() {
           cols={[
             { key: "name", header: "Account", render: a => <div className="flex items-center gap-2">{a.type === "bank" ? <Landmark className="h-4 w-4 text-ink-400" /> : <Wallet className="h-4 w-4 text-ink-400" />}<div><div className="link font-medium">{a.name}</div><div className="text-xs text-ink-500">{a.type === "bank" ? `Bank${a.bank_name ? " · " + a.bank_name : ""}${a.account_last4 ? " ··" + a.account_last4 : ""}` : "Petty cash"}{!a.active && " · inactive"}</div></div></div> },
             { key: "opening_balance", header: "Opening", money: true, render: a => <span title={`as on ${fmtDate(a.opening_date)}`}>{inr(a.opening_balance)}</span> },
-            { key: "total_in", header: "Money in", money: true, total: true }, { key: "total_out", header: "Money out", money: true, total: true },
+            { key: "total_in", header: "Money in (all dates)", money: true, total: true }, { key: "total_out", header: "Money out (all dates)", money: true, total: true },
             { key: "balance", header: "Balance", money: true, total: true, render: a => <Money value={a.balance} className={cx("font-semibold", n(a.balance) < 0 && "text-red-600")} /> },
             { key: "edit", header: "", csv: false, render: a => <button className="link text-xs" onClick={e => { e.stopPropagation(); openForm("account", { initial: a }); }}>Edit</button> },
           ]} />
       </Section>
-      <div className="text-xs text-ink-500">Balances here are always company-wide. Project filters on other screens never change these numbers.</div>
+      <DateCheck accounts={accounts.data ?? []} />
+      <div className="text-xs text-ink-500">Balances here are always company-wide and count every entry from the account's opening date — including entries dated in the future. Project filters on other screens never change these numbers.</div>
     </div>
   );
 }
@@ -79,8 +80,8 @@ function Overview() {
 function CashBook({ fixedCategories, title }: { fixedCategories?: string[]; title?: string }) {
   const [sp, setSp] = useSearchParams();
   const { openForm } = useForms();
-  const [from, setFrom] = useState(monthStart());
-  const [to, setTo] = useState(todayISO());
+  const [from, setFrom] = useState(sp.get("from") ?? monthStart());
+  const [to, setTo] = useState(sp.get("to") ?? todayISO());
   const [account, setAccount] = useState(sp.get("account") ?? "");
   const [category, setCategory] = useState("");
   const [project, setProject] = useState("");
@@ -525,6 +526,41 @@ function VendorRef({ bill }: { bill: Row }) {
       <span className="text-ink-500">Supplier bill no.</span>
       <Input aria-label="Supplier bill no." className="w-56 py-1" value={v} disabled={bill.is_void} onChange={e => setV(e.target.value)} placeholder="from the supplier's invoice" />
       {changed && <button className="btn-secondary py-1" disabled={save.isPending} onClick={() => save.mutate(undefined)}>Save</button>}
+    </div>
+  );
+}
+
+/** Entries whose date makes the balance card and the cash book disagree:
+ *  · dated after today  → counted in the balance, but hidden in the cash book (its "To" date is today);
+ *  · dated before the account's opening date → shown in the cash book, but not counted (the opening balance covers them). */
+function DateCheck({ accounts }: { accounts: Row[] }) {
+  const [, setSp] = useSearchParams();
+  const today = todayISO();
+  const maxOpen = accounts.reduce((m, a) => (a.opening_date > m ? a.opening_date : m), "1900-01-01");
+  const future = useList("v_transactions", { select: "id,txn_no,txn_date,account_id,account_name,amount,direction,is_void", gt: { txn_date: today }, order: [{ col: "txn_date" }] });
+  const early = useList("v_transactions", { select: "id,txn_no,txn_date,account_id,account_name,amount,direction,is_void", lt: { txn_date: maxOpen }, order: [{ col: "txn_date" }], enabled: accounts.length > 0 });
+  const fut = (future.data ?? []).filter(t => !t.is_void);
+  const pre = (early.data ?? []).filter(t => !t.is_void && t.txn_date < (accounts.find(a => a.id === t.account_id)?.opening_date ?? "1900-01-01"));
+  if (!fut.length && !pre.length) return null;
+  const open = (t: Row) => setSp({ tab: "transactions", account: t.account_id, id: t.id, from: t.txn_date < monthStart() ? t.txn_date : monthStart(), to: t.txn_date > today ? t.txn_date : today });
+  const line = (t: Row) => (
+    <li key={t.id} className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+      <span className="tabular-nums">{fmtDate(t.txn_date)}</span><span className="font-medium">{t.txn_no}</span><span>{t.account_name}</span>
+      <span className="tabular-nums">{t.direction === "in" ? "+" : "−"}{inr(t.amount)}</span>
+      <button className="link text-xs" onClick={() => open(t)}>Open</button>
+    </li>
+  );
+  return (
+    <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+      <div className="mb-1 font-semibold">Check these dates</div>
+      {fut.length > 0 && <div className="mb-2">
+        <div>{fut.length} entr{fut.length === 1 ? "y is" : "ies are"} dated <b>after today</b>. {fut.length === 1 ? "It is" : "They are"} counted in the balance above, but the cash book only shows up to today — if the date is a typo, open and correct it.</div>
+        <ul className="mt-1 space-y-0.5 pl-1">{fut.slice(0, 8).map(line)}</ul>
+      </div>}
+      {pre.length > 0 && <div>
+        <div>{pre.length} entr{pre.length === 1 ? "y is" : "ies are"} dated <b>before the account's opening date</b>. {pre.length === 1 ? "It shows" : "They show"} in the cash book but {pre.length === 1 ? "is" : "are"} not counted in the balance (the opening balance already covers that period). Correct the date, or the opening date in Settings → Bank & cash accounts.</div>
+        <ul className="mt-1 space-y-0.5 pl-1">{pre.slice(0, 8).map(line)}</ul>
+      </div>}
     </div>
   );
 }

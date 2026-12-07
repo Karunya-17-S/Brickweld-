@@ -11,6 +11,8 @@ export interface ListOpts {
   inList?: Record<string, unknown[]>;
   gte?: Record<string, unknown>;
   lte?: Record<string, unknown>;
+  gt?: Record<string, unknown>;
+  lt?: Record<string, unknown>;
   isNull?: string[];
   order?: { col: string; asc?: boolean }[];
   limit?: number;
@@ -27,6 +29,8 @@ export async function fetchAll(table: string, o: ListOpts = {}): Promise<Row[]> 
     for (const [k, v] of Object.entries(o.inList ?? {})) q = q.in(k, v as string[]);
     for (const [k, v] of Object.entries(o.gte ?? {})) if (v) q = q.gte(k, v as string);
     for (const [k, v] of Object.entries(o.lte ?? {})) if (v) q = q.lte(k, v as string);
+    for (const [k, v] of Object.entries(o.gt ?? {})) if (v) q = q.gt(k, v as string);
+    for (const [k, v] of Object.entries(o.lt ?? {})) if (v) q = q.lt(k, v as string);
     for (const c of o.isNull ?? []) q = q.is(c, null);
     for (const ord of o.order ?? []) q = q.order(ord.col, { ascending: ord.asc ?? true });
     if (!o.order?.length) q = q.order("id", { ascending: true });

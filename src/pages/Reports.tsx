@@ -373,11 +373,19 @@ function Purchases({ from, to, project, detail, setCsv }: P) {
     return { ...b, ...gstSplit(n(b.tax_amount), t(b.id)), gstin: gstin(b.party_id), rateText,
       taxable_gst: withGst.reduce((x, i) => x + n(i.amount), 0), non_gst: noGst.reduce((x, i) => x + n(i.amount), 0) } as Row;
   });
+  const noRef = rows.filter(r => !r.vendor_ref).length;
+  const noGstin = [...new Set(rows.filter(r => !r.gstin).map(r => r.party_name))];
   return (
     <div>
+      {(noRef > 0 || noGstin.length > 0) && (
+        <div className="no-print mx-6 mt-4 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+          {noRef > 0 && <div>{noRef} bill{noRef > 1 ? "s have" : " has"} no supplier bill no. — open the bill (Accounts & Cash → Bills, or Materials → Supplier bills) and type it in, or enter it when receiving goods.</div>}
+          {noGstin.length > 0 && <div>No GSTIN for: <b>{noGstin.join(", ")}</b> — add it in Masters → Suppliers (leave empty only if the supplier is not GST-registered).</div>}
+        </div>
+      )}
       <RTable rows={rows} setCsv={setCsv} empty="No supplier bills in this period"
-        cols={[{ h: "Date", v: r => fmtDate(r.bill_date) }, { h: "Bill", v: r => r.bill_no }, { h: "Supplier bill no.", v: r => r.vendor_ref ?? "—" }, { h: "Supplier", v: r => r.party_name },
-          { h: "GSTIN", v: r => r.gstin || "—" }, { h: "Project", v: r => r.project_code }, { h: "GST rate", v: r => r.rateText },
+        cols={[{ h: "Date", v: r => fmtDate(r.bill_date) }, { h: "Bill", v: r => r.bill_no }, { h: "Supplier bill no.", v: r => r.vendor_ref ?? "not entered", cls: r => r.vendor_ref ? undefined : "text-amber-600" }, { h: "Supplier", v: r => r.party_name },
+          { h: "GSTIN", v: r => r.gstin || "not entered", cls: r => r.gstin ? undefined : "text-amber-600" }, { h: "Project", v: r => r.project_code }, { h: "GST rate", v: r => r.rateText },
           { h: "Taxable @GST", v: r => r.taxable_gst, money: true, total: true }, { h: "Non-GST", v: r => r.non_gst, money: true, total: true },
           { h: "CGST", v: r => r.cgst, money: true, total: true }, { h: "SGST", v: r => r.sgst, money: true, total: true }, { h: "IGST", v: r => r.igst, money: true, total: true },
           { h: "Total", v: r => r.total, money: true, total: true, bold: true }, { h: "Paid", v: r => r.paid, money: true, total: true }, { h: "Balance", v: r => r.balance, money: true, total: true }]} />

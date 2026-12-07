@@ -359,6 +359,34 @@ console.log("\n14. Expense with several items, GST detail, wage sheet by site (0
   check("Balance stays the worker's full balance (paid as one person)", num(siteB.balance) === num(all.balance));
 }
 
+console.log("\n15. Indent status follows its purchase orders (07 Dec feedback)");
+{
+  const st = async (id) => (await one("acc", "SELECT status FROM material_requests WHERE id=$1", [id])).status;
+  const ind = (await one("sup", "SELECT save_material_request(NULL, $1, $2) id", [J({ project_id: proj.id, req_date: "2026-12-07" }), J([{ material_name: "M-Sand", unit: "unit", qty: 4 }])])).id;
+  check("New indent is pending", await st(ind) === "pending");
+  await must("acc", "SELECT set_request_status($1, 'approved')", [ind]);
+  const notesBefore = Number((await one("md", "SELECT count(*) c FROM notifications")).c);
+  const po = (await one("acc", "SELECT save_purchase_order(NULL, $1, $2) id", [J({ supplier_id: sup.id, project_id: proj.id, request_id: ind, po_date: "2026-12-07" }), J([{ material_name: "M-Sand", unit: "unit", qty: 4, rate: 2000 }])])).id;
+  check("PO made from the indent → Ordered", await st(ind) === "ordered");
+  const line = (await must("acc", "SELECT * FROM get_po_lines_for_receipt($1)", [po]))[0];
+  await must("sup", "SELECT create_goods_receipt($1, NULL, NULL, '2026-12-08', 'C1', NULL, NULL, $2)", [po, J([{ po_item_id: line.po_item_id, qty: 1 }])]);
+  check("Part of the goods received → Partly received", await st(ind) === "partial");
+  await must("sup", "SELECT create_goods_receipt($1, NULL, NULL, '2026-12-09', 'C2', NULL, NULL, $2)", [po, J([{ po_item_id: line.po_item_id, qty: 3 }])]);
+  check("All goods received (and billed) → Received", await st(ind) === "received");
+  check("Automatic status changes don't alert the MD", Number((await one("md", "SELECT count(*) c FROM notifications")).c) === notesBefore);
+  await must("acc", "SELECT set_request_status($1, 'closed')", [ind]);
+  check("Accountant can close an indent", await st(ind) === "closed");
+  await must("acc", "SELECT set_request_status($1, 'reopen')", [ind]);
+  check("Reopen works the status out again (Received)", await st(ind) === "received");
+  check("Supervisor cannot close an indent", !!(await as("sup", "SELECT set_request_status($1, 'closed')", [ind])).error);
+  // cancelled PO → back to approved
+  const ind2 = (await one("sup", "SELECT save_material_request(NULL, $1, $2) id", [J({ project_id: proj.id, req_date: "2026-12-07" }), J([{ material_name: "P-Sand", unit: "unit", qty: 2 }])])).id;
+  const po2 = (await one("acc", "SELECT save_purchase_order(NULL, $1, $2) id", [J({ supplier_id: sup.id, project_id: proj.id, request_id: ind2, po_date: "2026-12-07" }), J([{ material_name: "P-Sand", unit: "unit", qty: 2, rate: 1500 }])])).id;
+  check("Second indent → Ordered", await st(ind2) === "ordered");
+  await must("acc", "UPDATE purchase_orders SET status='cancelled' WHERE id=$1", [po2]);
+  check("PO cancelled → indent back to Approved (ready to order again)", await st(ind2) === "approved");
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) { console.log("\nFailures:\n - " + failures.join("\n - ")); }
 await pool.end();

@@ -268,7 +268,7 @@ export function GRNForm({ open, onClose, poId: poIdProp }: Base & { poId?: strin
           <Field label="Received on" required><Input type="date" value={h.grn_date ?? ""} onChange={e => setH({ ...h, grn_date: e.target.value })} /></Field>
           <Field label="Challan / DC no."><Input value={h.challan_no ?? ""} onChange={e => setH({ ...h, challan_no: e.target.value })} /></Field>
           <Field label="Vehicle no."><Input value={h.vehicle_no ?? ""} onChange={e => setH({ ...h, vehicle_no: e.target.value })} /></Field>
-          {fin && <Field label="Supplier bill no."><Input value={h.vendor_ref ?? ""} onChange={e => setH({ ...h, vendor_ref: e.target.value })} /></Field>}
+          <Field label="Supplier bill no." hint="From the supplier's bill / invoice, if it came with the goods"><Input value={h.vendor_ref ?? ""} onChange={e => setH({ ...h, vendor_ref: e.target.value })} /></Field>
           {fin && <Field label="Bill due date"><Input type="date" value={h.due_date ?? ""} onChange={e => setH({ ...h, due_date: e.target.value })} /></Field>}
           <Field label="Notes" className={fin ? "col-span-2 md:col-span-3" : "col-span-2 md:col-span-4"}><Input value={h.notes ?? ""} onChange={e => setH({ ...h, notes: e.target.value })} /></Field>
         </div>

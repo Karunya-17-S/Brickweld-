@@ -64,6 +64,10 @@ function useNames() {
 }
 
 // ---------------- Indents ----------------
+const INDENT_LABEL: Record<string, string> = { pending: "Pending", approved: "Approved", ordered: "Ordered", partial: "Partly received", received: "Received", closed: "Closed", rejected: "Rejected" };
+const INDENT_TONE: Record<string, string> = { pending: "amber", approved: "blue", ordered: "violet", partial: "amber", received: "green", closed: "gray", rejected: "red" };
+const IndentStatus = ({ status }: { status: string }) => <Badge tone={INDENT_TONE[status] ?? "gray"}>{INDENT_LABEL[status] ?? status}</Badge>;
+const OPEN_INDENT = ["pending", "approved", "ordered", "partial"];
 function Indents({ project }: { project: string }) {
   const { role } = useAuth();
   const fin = can.money(role);
@@ -73,7 +77,9 @@ function Indents({ project }: { project: string }) {
   const list = useList("material_requests", { eq: { project_id: project || undefined }, order: [{ col: "req_date", asc: false }] });
   const items = useList("material_request_items", { inList: { request_id: (list.data ?? []).map(r => r.id) }, enabled: !!list.data?.length });
   const [open, setOpen] = useState<Row | null>(null);
-  const rows = (list.data ?? []).filter(r => status === "all" || (status === "open" ? ["pending", "approved"].includes(r.status) : r.status === status));
+  const rows = (list.data ?? []).filter(r => status === "all" || (status === "open" ? OPEN_INDENT.includes(r.status) : r.status === status));
+  const linkedPos = useList("purchase_orders", { select: "id,po_no,status,request_id,po_date", inList: { request_id: (list.data ?? []).map(r => r.id) }, enabled: fin && !!list.data?.length });
+  const posOf = (id: string) => (linkedPos.data ?? []).filter(p => p.request_id === id);
   const itemsOf = (id: string) => (items.data ?? []).filter(i => i.request_id === id);
   const setSt = useAction((a: { id: string; s: string }) => rpc("set_request_status", { p_id: a.id, p_status: a.s }), "Indent updated");
   const [del, setDel] = useState(false);
@@ -82,7 +88,8 @@ function Indents({ project }: { project: string }) {
     <div>
       <div className="flex items-center gap-2 px-6 pt-3">
         <Select className="w-44 py-1.5" value={status} onChange={e => setStatus(e.target.value)}>
-          <option value="open">Pending & approved</option><option value="pending">Pending</option><option value="approved">Approved</option><option value="ordered">Ordered</option><option value="rejected">Rejected</option><option value="all">All</option>
+          <option value="open">Open (not yet received)</option><option value="pending">Pending</option><option value="approved">Approved</option><option value="ordered">Ordered</option>
+          <option value="partial">Partly received</option><option value="received">Received</option><option value="closed">Closed</option><option value="rejected">Rejected</option><option value="all">All</option>
         </Select>
       </div>
       <DataTable rows={rows} loading={list.isLoading} onRowClick={setOpen} exportName="indents"
@@ -93,19 +100,30 @@ function Indents({ project }: { project: string }) {
           { key: "items", header: "Items", value: r => itemsOf(r.id).map(i => i.material_name).join(", "),
             render: r => <span className="text-ink-600">{itemsOf(r.id).map(i => `${i.material_name} ${qty(i.qty)} ${i.unit}`).join(" · ")}</span> },
           { key: "required_by", header: "Needed by", render: r => fmtDate(r.required_by) },
-          { key: "status", header: "Status", render: r => <StatusBadge status={r.status} /> },
+          ...(fin ? [{ key: "pos", header: "PO", value: (r: Row) => posOf(r.id).map(p => p.po_no).join(", ") }] : []),
+          { key: "status", header: "Status", value: r => INDENT_LABEL[r.status] ?? r.status, render: r => <IndentStatus status={r.status} /> },
         ]} emptyTitle="No indents" emptyHint="Site supervisors raise an indent when they need material." />
       {open && (
-        <Drawer open onClose={() => setOpen(null)} title={<span>{open.req_no} <StatusBadge status={open.status} /></span>} subtitle={`${proj(open.project_id)?.name ?? ""} · ${fmtDate(open.req_date)}`}
+        <Drawer open onClose={() => setOpen(null)} title={<span>{open.req_no} <IndentStatus status={open.status} /></span>} subtitle={`${proj(open.project_id)?.name ?? ""} · ${fmtDate(open.req_date)}`}
           actions={<>
             {fin && ["pending", "approved"].includes(open.status) && <button className="btn-primary py-1.5" onClick={() => { const r = open; setOpen(null); openForm("po", { fromIndent: { ...r, items: itemsOf(r.id) } }); }}>Create PO</button>}
             {fin && open.status === "pending" && <button className="btn-secondary py-1.5" onClick={() => setSt.mutate({ id: open.id, s: "approved" }, { onSuccess: () => setOpen({ ...open, status: "approved" }) })}>Approve</button>}
             {fin && ["pending", "approved"].includes(open.status) && <button className="btn-secondary py-1.5" onClick={() => setSt.mutate({ id: open.id, s: "rejected" }, { onSuccess: () => setOpen(null) })}>Reject</button>}
+            {fin && ["ordered", "partial", "received"].includes(open.status) && <button className="btn-secondary py-1.5" title="Nothing more needed for this indent" onClick={() => setSt.mutate({ id: open.id, s: "closed" }, { onSuccess: () => setOpen(null) })}>Close indent</button>}
+            {fin && ["closed", "rejected"].includes(open.status) && <button className="btn-secondary py-1.5" onClick={() => setSt.mutate({ id: open.id, s: "reopen" }, { onSuccess: () => setOpen(null) })}>Reopen</button>}
             {open.status === "pending" && <button className="btn-secondary py-1.5" onClick={() => { const r = open; setOpen(null); openForm("indent", { initial: { ...r, items: itemsOf(r.id) } }); }}>Edit</button>}
             {fin && <button className="btn-ghost py-1.5 text-red-600" onClick={() => setDel(true)}>Delete</button>}
           </>}>
           <div className="space-y-5 p-6">
             <KV items={[["Needed by", fmtDate(open.required_by)], ["Notes", open.notes]]} />
+            <div className="rounded-md bg-slate-50 px-3 py-2 text-xs text-ink-600">Status moves by itself: <b>Ordered</b> when a PO is made from this indent → <b>Partly received</b> → <b>Received</b> when all its PO goods arrive. Use <b>Close indent</b> when nothing more is needed.</div>
+            {fin && posOf(open.id).length > 0 && (
+              <Section title="Purchase orders from this indent">
+                <table className="w-full text-sm"><tbody>{posOf(open.id).map(p => (
+                  <tr key={p.id} className="border-t border-slate-100"><td className="px-4 py-2 font-medium">{p.po_no}</td><td className="px-4 py-2">{fmtDate(p.po_date)}</td><td className="px-4 py-2 text-right"><StatusBadge status={p.status} /></td></tr>))}
+                </tbody></table>
+              </Section>
+            )}
             <Section title="Items">
               <table className="w-full text-sm"><thead><tr><th className="th">Material</th><th className="th text-right">Qty</th><th className="th">Notes</th></tr></thead>
                 <tbody>{itemsOf(open.id).map(i => <tr key={i.id}><td className="td">{i.material_name}</td><td className="td text-right">{qty(i.qty)} {i.unit}</td><td className="td text-ink-500">{i.notes}</td></tr>)}</tbody></table>
