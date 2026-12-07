@@ -3,7 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import { Landmark, Wallet, Plus, ArrowLeftRight, Pencil } from "lucide-react";
 import { useList, useAction, rpc, insertRow, type Row } from "@/lib/data";
 import { useAuth } from "@/lib/auth";
-import { inr, n, fmtDate, fmtDateTime, todayISO, monthStart, CATEGORY_LABEL, MODE_LABEL, titleCase } from "@/lib/format";
+import { inr, n, qty, fmtDate, fmtDateTime, todayISO, monthStart, CATEGORY_LABEL, MODE_LABEL, titleCase } from "@/lib/format";
 import { PageHeader, Tabs, Toolbar, MiniField, Select, Input, Drawer, KV, Section, Badge, StatusBadge, Money, ReasonDialog, Modal, Field, MoneyInput, Spinner, Stat, cx } from "@/components/ui";
 import { DataTable, type Col } from "@/components/DataTable";
 import { ProjectSelect, AccountSelect, CategorySelect, useAccounts } from "@/components/pickers";
@@ -199,6 +199,8 @@ function SingleTxnDrawer({ txn, onClose }: { txn: Row | null; onClose: () => voi
   const { openForm } = useForms();
   const [act, setAct] = useState<"void" | "delete" | null>(null);
   const allocs = useList("payment_allocations", { eq: { transaction_id: txn?.id }, enabled: !!txn });
+  const expItems = useList("expense_items", { eq: { transaction_id: txn?.id }, order: [{ col: "sort_order" }], enabled: txn?.category === "expense" });
+  const expBill = useList("expense_bills", { eq: { transaction_id: txn?.id }, order: [{ col: "transaction_id" }], enabled: txn?.category === "expense" }).data?.[0];
   const bills = useList("v_bill_balances", { select: "id,bill_no,project_code,total", inList: { id: (allocs.data ?? []).map(a => a.bill_id) }, enabled: !!allocs.data?.length });
   const history = useList("audit_log", { eq: { record_id: txn?.id }, order: [{ col: "at", asc: false }], enabled: !!txn });
   const voidA = useAction((r: string) => rpc("void_record", { p_table: "transactions", p_id: txn!.id, p_reason: r }), "Entry voided");
@@ -223,6 +225,18 @@ function SingleTxnDrawer({ txn, onClose }: { txn: Row | null; onClose: () => voi
           ["Mode", MODE_LABEL[txn.mode]], ["Reference", txn.reference], ["For week", txn.week_start ? fmtDate(txn.week_start) : null], ["Entered by", txn.created_by_name],
           ["Notes", txn.description], ["Void reason", txn.void_reason],
         ].filter(([, v]) => v) as [string, React.ReactNode][]} />
+        {txn.category === "expense" && (expItems.data ?? []).length > 0 && (
+          <Section title={`Items on this bill (${(expItems.data ?? []).length})${expBill?.vendor_name ? " · " + expBill.vendor_name : ""}${expBill?.vendor_gstin ? " · GSTIN " + expBill.vendor_gstin : ""}`}>
+            <table className="w-full text-sm">
+              <thead><tr><th className="th">Item</th><th className="th text-right">Qty</th><th className="th text-right">Rate</th><th className="th text-right">GST</th><th className="th text-right">Amount</th></tr></thead>
+              <tbody>{(expItems.data ?? []).map(i => (
+                <tr key={i.id} className="border-t border-slate-100"><td className="px-4 py-2">{i.description}{i.hsn && <span className="ml-1 text-xs text-ink-400">HSN {i.hsn}</span>}</td>
+                  <td className="px-4 py-2 text-right">{qty(i.qty)} {i.unit}</td><td className="px-4 py-2 text-right tabular-nums">{inr(i.rate)}</td>
+                  <td className="px-4 py-2 text-right">{n(i.gst_percent)}%</td><td className="px-4 py-2 text-right tabular-nums">{inr(n(i.amount) + n(i.tax))}</td></tr>))}
+              </tbody>
+            </table>
+          </Section>
+        )}
         {["supplier_payment", "contractor_payment"].includes(txn.category) && (
           <Section title={`Applied to bills (${inr(txn.applied)} of ${inr(txn.amount)})`}>
             {(allocs.data ?? []).length === 0 ? <div className="px-4 py-3 text-sm text-ink-500">Not applied to any bill — saved as an advance.</div> : (
@@ -361,6 +375,7 @@ export function BillDrawer({ bill, onClose }: { bill: Row | null; onClose: () =>
   const { role } = useAuth();
   const items = useList("bill_items", { eq: { bill_id: bill?.id }, order: [{ col: "sort_order" }], enabled: !!bill });
   const gstRow = useList("bills", { select: "id,gst_type", eq: { id: bill?.id }, enabled: !!bill });
+  const partyGstin = useList("parties", { select: "id,gstin", eq: { id: bill?.party_id }, enabled: !!bill?.party_id }).data?.[0]?.gstin as string | undefined;
   const gstType = (gstRow.data?.[0]?.gst_type as GstType) ?? "intra";
   const setGst = useAction((t: GstType) => rpc("set_bill_gst_type", { p_id: bill!.id, p_type: t }), "GST type updated");
   const allocs = useList("payment_allocations", { eq: { bill_id: bill?.id }, enabled: !!bill });
@@ -386,11 +401,12 @@ export function BillDrawer({ bill, onClose }: { bill: Row | null; onClose: () =>
             <GstTypeSelect className="w-64 py-1" value={gstType} disabled={bill.is_void || setGst.isPending} onChange={t => setGst.mutate(t)} />
           </div>
         )}
-        <KV cols={4} items={[["Supplier ref", bill.vendor_ref], ["Due date", fmtDate(bill.due_date)], ["From", bill.grn_no ? `GRN ${bill.grn_no}` : bill.wo_no ? `WO ${bill.wo_no}` : "Manual"], ["Notes", bill.description]]} />
+        <VendorRef bill={bill} />
+        <KV cols={4} items={[["Supplier GSTIN", partyGstin || "—"], ["Due date", fmtDate(bill.due_date)], ["From", bill.grn_no ? `GRN ${bill.grn_no}` : bill.wo_no ? `WO ${bill.wo_no}` : "Manual"], ["Notes", bill.description]]} />
         <div className="rounded-lg border border-slate-200">
           <table className="w-full text-sm">
-            <thead><tr><th className="th">Item</th><th className="th text-right">Qty</th><th className="th text-right">Rate</th><th className="th text-right">GST</th><th className="th text-right">Amount</th></tr></thead>
-            <tbody>{(items.data ?? []).map(i => <tr key={i.id}><td className="td">{i.description}</td><td className="td text-right">{i.qty} {i.unit}</td><td className="td text-right tabular-nums">{inr(i.rate)}</td><td className="td text-right">{n(i.gst_percent)}%</td><td className="td text-right tabular-nums">{inr(n(i.amount) + n(i.tax))}</td></tr>)}</tbody>
+            <thead><tr><th className="th">Item</th><th className="th">HSN</th><th className="th text-right">Qty</th><th className="th text-right">Rate</th><th className="th text-right">GST</th><th className="th text-right">Amount</th></tr></thead>
+            <tbody>{(items.data ?? []).map(i => <tr key={i.id}><td className="td">{i.description}</td><td className="td text-ink-500">{i.hsn ?? "—"}</td><td className="td text-right">{i.qty} {i.unit}</td><td className="td text-right tabular-nums">{inr(i.rate)}</td><td className="td text-right">{n(i.gst_percent)}%</td><td className="td text-right tabular-nums">{inr(n(i.amount) + n(i.tax))}</td></tr>)}</tbody>
           </table>
           <div className="ml-auto w-72 space-y-1 p-4 text-sm">
             <div className="flex justify-between"><span className="text-ink-500">Sub total</span><span className="tabular-nums">{inr(bill.subtotal)}</span></div>
@@ -494,6 +510,21 @@ function CashCount() {
           <Field label="Notes"><Input value={f.notes} onChange={e => setF({ ...f, notes: e.target.value })} /></Field>
         </div>
       </Modal>
+    </div>
+  );
+}
+
+/** Supplier's own bill / invoice number — editable on every bill (GRN bills can't be edited line by line). */
+function VendorRef({ bill }: { bill: Row }) {
+  const [v, setV] = useState(bill.vendor_ref ?? "");
+  useEffect(() => setV(bill.vendor_ref ?? ""), [bill.id, bill.vendor_ref]);
+  const save = useAction(() => rpc("set_bill_vendor_ref", { p_id: bill.id, p_ref: v }), "Supplier bill no. saved");
+  const changed = (v ?? "").trim() !== (bill.vendor_ref ?? "");
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-sm">
+      <span className="text-ink-500">Supplier bill no.</span>
+      <Input aria-label="Supplier bill no." className="w-56 py-1" value={v} disabled={bill.is_void} onChange={e => setV(e.target.value)} placeholder="from the supplier's invoice" />
+      {changed && <button className="btn-secondary py-1" disabled={save.isPending} onClick={() => save.mutate(undefined)}>Save</button>}
     </div>
   );
 }

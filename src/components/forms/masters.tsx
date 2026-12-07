@@ -199,7 +199,7 @@ export function SimpleForm({ open, onClose, initial, table, title }: Base & { ta
   useEffect(() => { if (open) setF(initial ?? { name: "", unit: "nos", category: "", reg_no: "", ownership: "owned", project_id: "", notes: "", active: true }); }, [open, initial]);
   const save = useAction(async () => {
     const v: Row = { name: f.name.trim(), active: f.active ?? true };
-    if (table === "materials") Object.assign(v, { unit: f.unit, category: f.category || null });
+    if (table === "materials") Object.assign(v, { unit: f.unit, category: f.category || null, hsn: (f.hsn ?? "").trim() || null });
     if (table === "machines") Object.assign(v, clean({ reg_no: f.reg_no, ownership: f.ownership, project_id: f.project_id, notes: f.notes }));
     if (initial?.id) await updateRow(table, initial.id, v); else await insertRow(table, v);
   }, "Saved");
@@ -208,6 +208,7 @@ export function SimpleForm({ open, onClose, initial, table, title }: Base & { ta
       <form id="xform" onSubmit={e => { e.preventDefault(); save.mutate(undefined, { onSuccess: onClose }); }} className="space-y-4">
         <Field label="Name" required><Input value={f.name ?? ""} onChange={e => setF({ ...f, name: e.target.value })} /></Field>
         {table === "materials" && <div className="grid grid-cols-2 gap-4"><Field label="Unit"><UnitSelect value={f.unit ?? "nos"} onChange={v => setF({ ...f, unit: v })} /></Field><Field label="Category"><Input value={f.category ?? ""} onChange={e => setF({ ...f, category: e.target.value })} /></Field></div>}
+        {table === "materials" && <Field label="HSN code" hint="Fills into PO and bill lines for this material, for the GST reports."><Input value={f.hsn ?? ""} onChange={e => setF({ ...f, hsn: e.target.value.replace(/[^0-9]/g, "") })} placeholder="e.g. 2523" maxLength={8} /></Field>}
         {table === "machines" && <>
           <div className="grid grid-cols-2 gap-4">
             <Field label="Reg. no."><Input value={f.reg_no ?? ""} onChange={e => setF({ ...f, reg_no: e.target.value })} /></Field>

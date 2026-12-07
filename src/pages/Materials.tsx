@@ -187,20 +187,20 @@ function PODrawer({ po, onClose }: { po: Row | null; onClose: () => void }) {
         <KV items={[["Expected", fmtDate(po.expected_date)], ["GST type", GST_TYPE_LABEL[(po.gst_type as GstType) ?? "intra"]], ["Terms", po.terms], ["Notes", po.notes]]} />
         <Section title="Items">
           <table className="w-full text-sm">
-            <thead><tr><th className="th">Material</th><th className="th text-right">Ordered</th><th className="th text-right">Received</th><th className="th text-right">Pending</th><th className="th text-right">Rate</th><th className="th text-right">GST</th><th className="th text-right">Amount</th></tr></thead>
+            <thead><tr><th className="th">Material</th><th className="th">HSN</th><th className="th text-right">Ordered</th><th className="th text-right">Received</th><th className="th text-right">Pending</th><th className="th text-right">Rate</th><th className="th text-right">GST</th><th className="th text-right">Amount</th></tr></thead>
             <tbody>{(items.data ?? []).map(i => { const l = pend(i.id); return (
-              <tr key={i.id}><td className="td">{i.material_name}</td><td className="td text-right">{qty(i.qty)} {i.unit}</td>
+              <tr key={i.id}><td className="td">{i.material_name}</td><td className="td text-ink-500">{i.hsn ?? "—"}</td><td className="td text-right">{qty(i.qty)} {i.unit}</td>
                 <td className="td text-right">{qty(l?.received ?? 0)}</td><td className={cx("td text-right", n(l?.pending) > 0 && "font-medium text-amber-700")}>{qty(l?.pending ?? i.qty)}</td>
                 <td className="td text-right tabular-nums">{inr(i.rate)}</td><td className="td text-right">{n(i.gst_percent)}%</td><td className="td text-right tabular-nums">{inr(n(i.amount) + n(i.tax))}</td></tr>); })}</tbody>
             <tfoot className="text-sm">
-              <tr><td colSpan={6} className="px-4 py-1 text-right text-ink-500">Sub total</td><td className="px-4 py-1 text-right tabular-nums">{inr(po.subtotal)}</td></tr>
+              <tr><td colSpan={7} className="px-4 py-1 text-right text-ink-500">Sub total</td><td className="px-4 py-1 text-right tabular-nums">{inr(po.subtotal)}</td></tr>
               {n(po.tax_amount) === 0 ? null : po.gst_type === "inter"
-                ? <tr><td colSpan={6} className="px-4 py-1 text-right text-ink-500">IGST</td><td className="px-4 py-1 text-right tabular-nums">{inr(po.tax_amount)}</td></tr>
+                ? <tr><td colSpan={7} className="px-4 py-1 text-right text-ink-500">IGST</td><td className="px-4 py-1 text-right tabular-nums">{inr(po.tax_amount)}</td></tr>
                 : <>
-                    <tr><td colSpan={6} className="px-4 py-1 text-right text-ink-500">CGST</td><td className="px-4 py-1 text-right tabular-nums">{inr(gstSplit(po.tax_amount, "intra").cgst)}</td></tr>
-                    <tr><td colSpan={6} className="px-4 py-1 text-right text-ink-500">SGST</td><td className="px-4 py-1 text-right tabular-nums">{inr(gstSplit(po.tax_amount, "intra").sgst)}</td></tr>
+                    <tr><td colSpan={7} className="px-4 py-1 text-right text-ink-500">CGST</td><td className="px-4 py-1 text-right tabular-nums">{inr(gstSplit(po.tax_amount, "intra").cgst)}</td></tr>
+                    <tr><td colSpan={7} className="px-4 py-1 text-right text-ink-500">SGST</td><td className="px-4 py-1 text-right tabular-nums">{inr(gstSplit(po.tax_amount, "intra").sgst)}</td></tr>
                   </>}
-              <tr className="font-semibold"><td colSpan={6} className="px-4 py-2 text-right">Total</td><td className="px-4 py-2 text-right tabular-nums">{inr(po.total)}</td></tr>
+              <tr className="font-semibold"><td colSpan={7} className="px-4 py-2 text-right">Total</td><td className="px-4 py-2 text-right tabular-nums">{inr(po.total)}</td></tr>
             </tfoot>
           </table>
         </Section>
@@ -226,15 +226,15 @@ function esc(s: unknown) { return String(s ?? "").replace(/[&<>"]/g, c => ({ "&"
 function printPO(po: Row, items: Row[], supplier: string, project?: Row) {
   const w = window.open("", "_blank");
   if (!w) return;
-  const rows = items.map((i, k) => `<tr><td>${k + 1}</td><td>${esc(i.material_name)}</td><td class=r>${qty(i.qty)} ${esc(i.unit)}</td><td class=r>${inr(i.rate)}</td><td class=r>${n(i.gst_percent)}%</td><td class=r>${inr(n(i.amount) + n(i.tax))}</td></tr>`).join("");
+  const rows = items.map((i, k) => `<tr><td>${k + 1}</td><td>${esc(i.material_name)}</td><td>${esc(i.hsn ?? "")}</td><td class=r>${qty(i.qty)} ${esc(i.unit)}</td><td class=r>${inr(i.rate)}</td><td class=r>${n(i.gst_percent)}%</td><td class=r>${inr(n(i.amount) + n(i.tax))}</td></tr>`).join("");
   w.document.write(`<!doctype html><html><head><title>${esc(po.po_no)}</title><style>
     body{font-family:Inter,Arial,sans-serif;color:#1e2235;margin:40px;font-size:13px}h1{font-size:22px;margin:0}table{width:100%;border-collapse:collapse;margin-top:20px}
     th,td{border-bottom:1px solid #e2e8f0;padding:8px;text-align:left}th{background:#f8fafc;font-size:11px;text-transform:uppercase;color:#64748b}.r{text-align:right}
     .top{display:flex;justify-content:space-between}.muted{color:#64748b}</style></head><body>
     <div class=top><div><h1>Brickweld Private Limited</h1><div class=muted>Purchase Order</div></div><div class=r><b>${esc(po.po_no)}</b><br>${fmtDate(po.po_date)}</div></div>
     <p><b>To:</b> ${esc(supplier)}<br><b>Deliver to:</b> ${esc(project?.name)} ${esc(project?.site_address ?? "")}${po.expected_date ? `<br><b>Expected by:</b> ${fmtDate(po.expected_date)}` : ""}</p>
-    <table><thead><tr><th>#</th><th>Material</th><th class=r>Qty</th><th class=r>Rate</th><th class=r>GST</th><th class=r>Amount</th></tr></thead><tbody>${rows}</tbody>
-    <tfoot><tr><td colspan=5 class=r>Sub total</td><td class=r>${inr(po.subtotal)}</td></tr>${po.gst_type === "inter" ? `<tr><td colspan=5 class=r>IGST</td><td class=r>${inr(po.tax_amount)}</td></tr>` : `<tr><td colspan=5 class=r>CGST</td><td class=r>${inr(gstSplit(po.tax_amount, "intra").cgst)}</td></tr><tr><td colspan=5 class=r>SGST</td><td class=r>${inr(gstSplit(po.tax_amount, "intra").sgst)}</td></tr>`}<tr><td colspan=5 class=r><b>Total</b></td><td class=r><b>${inr(po.total)}</b></td></tr></tfoot></table>
+    <table><thead><tr><th>#</th><th>Material</th><th>HSN</th><th class=r>Qty</th><th class=r>Rate</th><th class=r>GST</th><th class=r>Amount</th></tr></thead><tbody>${rows}</tbody>
+    <tfoot><tr><td colspan=6 class=r>Sub total</td><td class=r>${inr(po.subtotal)}</td></tr>${po.gst_type === "inter" ? `<tr><td colspan=6 class=r>IGST</td><td class=r>${inr(po.tax_amount)}</td></tr>` : `<tr><td colspan=6 class=r>CGST</td><td class=r>${inr(gstSplit(po.tax_amount, "intra").cgst)}</td></tr><tr><td colspan=6 class=r>SGST</td><td class=r>${inr(gstSplit(po.tax_amount, "intra").sgst)}</td></tr>`}<tr><td colspan=6 class=r><b>Total</b></td><td class=r><b>${inr(po.total)}</b></td></tr></tfoot></table>
     ${po.terms ? `<p><b>Terms:</b> ${esc(po.terms)}</p>` : ""}<p style="margin-top:60px" class=r>Authorised signatory</p>
     <script>window.onload=()=>window.print()</script></body></html>`);
   w.document.close();

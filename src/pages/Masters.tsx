@@ -38,7 +38,7 @@ export function MastersPage() {
       {tab === "clients" && <Parties type="client" />}
       {tab === "suppliers" && <Parties type="supplier" />}
       {tab === "contractors" && <Parties type="contractor" />}
-      {tab === "materials" && <Simple table="materials" title="Material" extra={[{ key: "unit", header: "Unit" }, { key: "category", header: "Category" }]} />}
+      {tab === "materials" && <Simple table="materials" title="Material" extra={[{ key: "unit", header: "Unit" }, { key: "category", header: "Category" }, { key: "hsn", header: "HSN" }]} />}
       {tab === "machines" && <Machines />}
       {tab === "jobs" && <Simple table="job_types" title="Job type" />}
       {tab === "categories" && <Simple table="expense_categories" title="Expense category" />}

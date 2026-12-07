@@ -9,7 +9,7 @@ export const useAccounts = (enabled = true) => useList("v_account_balances", { o
 export const useEmployees = () => useList("employees", { select: "id,code,name,phone,team_id,designation,staff_type,wage_type,active,joined_on", order: [{ col: "name" }] });
 export const useTeams = () => useList("teams", { select: "id,name,leader_id,active,notes", order: [{ col: "name" }] });
 export const useCategories = () => useList("expense_categories", { select: "id,name,active", order: [{ col: "name" }] });
-export const useMaterials = () => useList("materials", { select: "id,name,unit,category,active", order: [{ col: "name" }] });
+export const useMaterials = () => useList("materials", { select: "id,name,unit,category,active,hsn", order: [{ col: "name" }] });
 export const useJobTypes = () => useList("job_types", { select: "id,name,active", order: [{ col: "name" }] });
 
 interface SelProps { value: string; onChange: (v: string) => void; placeholder?: string; disabled?: boolean; className?: string; required?: boolean }

@@ -11,7 +11,7 @@ import { ProjectSelect, PartySelect, AccountSelect, CategorySelect, useProjects,
 import { gstSplit } from "@/components/gst";
 import { groupWageBatches } from "@/lib/batches";
 
-type Key = "pnl" | "daybook" | "account" | "payables" | "receivables" | "wages" | "purchases" | "contractor" | "party" | "expenses" | "attendance" | "materials";
+type Key = "gst" | "pnl" | "daybook" | "account" | "payables" | "receivables" | "wages" | "purchases" | "contractor" | "party" | "expenses" | "attendance" | "materials";
 interface Def { key: Key; label: string; icon: ReactNode; fin: boolean; group: string }
 const REPORTS: Def[] = [
   { key: "pnl", label: "Profit & loss by project", icon: <BarChart3 className="h-4 w-4" />, fin: true, group: "Business" },
@@ -22,6 +22,7 @@ const REPORTS: Def[] = [
   { key: "payables", label: "Payables ageing", icon: <Clock className="h-4 w-4" />, fin: true, group: "Suppliers & contractors" },
   { key: "party", label: "Supplier / contractor statement", icon: <BookOpen className="h-4 w-4" />, fin: true, group: "Suppliers & contractors" },
   { key: "purchases", label: "Purchase register", icon: <ShoppingCart className="h-4 w-4" />, fin: true, group: "Suppliers & contractors" },
+  { key: "gst", label: "GST summary (input GST)", icon: <Receipt className="h-4 w-4" />, fin: true, group: "Suppliers & contractors" },
   { key: "contractor", label: "Contractor work orders", icon: <HardHat className="h-4 w-4" />, fin: true, group: "Suppliers & contractors" },
   { key: "wages", label: "Wage register", icon: <Users className="h-4 w-4" />, fin: true, group: "Labour" },
   { key: "attendance", label: "Attendance summary", icon: <CalendarDays className="h-4 w-4" />, fin: false, group: "Labour" },
@@ -82,7 +83,7 @@ export function ReportsPage() {
             <MiniField label="From"><Input type="date" className="w-40 py-1.5" value={from} onChange={e => { setPreset("Custom"); setRange([e.target.value, to]); }} /></MiniField>
             <MiniField label="To"><Input type="date" className="w-40 py-1.5" value={to} onChange={e => { setPreset("Custom"); setRange([from, e.target.value]); }} /></MiniField>
           </>}
-          {["pnl", "daybook", "expenses", "wages", "purchases", "attendance", "materials", "contractor", "payables"].includes(key) && key !== "pnl" &&
+          {["pnl", "daybook", "expenses", "wages", "purchases", "gst", "attendance", "materials", "contractor", "payables"].includes(key) && key !== "pnl" &&
             <MiniField label="Project"><ProjectSelect className="w-56 py-1.5" value={project} onChange={setProject} placeholder="All projects" /></MiniField>}
           {key === "party" && <MiniField label="Supplier / contractor"><PartyPick value={party} onChange={setParty} /></MiniField>}
           {key === "account" && <MiniField label="Account"><AccountSelect className="w-60 py-1.5" value={account} onChange={setAccount} placeholder="Choose account" showBalance={false} /></MiniField>}
@@ -93,6 +94,7 @@ export function ReportsPage() {
           </>}
           {key === "daybook" && <MiniField label="Entry type"><Select className="w-48 py-1.5" value={ttype} onChange={e => setTtype(e.target.value)}><option value="">All types</option>{Object.entries(CATEGORY_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</Select></MiniField>}
           {(key === "expenses" || (key === "daybook" && (ttype === "" || ttype === "expense"))) && <MiniField label="Expense category"><CategorySelect className="w-60" value={category} onChange={setCategory} emptyLabel="All categories" /></MiniField>}
+          {key === "purchases" && <MiniField label="Show"><Select className="w-36 py-1.5" value={detail ? "d" : "s"} onChange={e => setDetail(e.target.value === "d")}><option value="s">One row per bill</option><option value="d">Item lines (HSN)</option></Select></MiniField>}
           {key === "expenses" && <MiniField label="Show"><Select className="w-40 py-1.5" value={detail ? "d" : "s"} onChange={e => setDetail(e.target.value === "d")}><option value="s">Summary by category</option><option value="d">Every entry</option></Select></MiniField>}
           <div className="flex-1" />
           <button className="btn-secondary" disabled={!csv} onClick={() => csv && downloadCsv(`${key}_${from}_${to}`, csv.headers, csv.rows)}><Download className="h-4 w-4" /> Excel (CSV)</button>
@@ -114,6 +116,7 @@ export function ReportsPage() {
               {key === "payables" && <Ageing {...props} />}
               {key === "party" && <PartyStatement {...props} />}
               {key === "purchases" && <Purchases {...props} />}
+              {key === "gst" && <GstSummary {...props} />}
               {key === "contractor" && <ContractorWO {...props} />}
               {key === "wages" && <WageRegister {...props} />}
               {key === "attendance" && <AttendanceSummary {...props} />}
@@ -280,6 +283,8 @@ function ExpensesR({ from, to, project, account, accType, category, detail, setC
     eq: { category: "expense", project_id: project || undefined, account_id: account || undefined, account_type: accType || undefined, expense_category_id: category || undefined },
     gte: { txn_date: from }, lte: { txn_date: to }, order: [{ col: "txn_date" }, { col: "created_at" }] });
   const live = useMemo(() => (list.data ?? []).filter(t => !t.is_void), [list.data]);
+  const eitems = useList("expense_items", { select: "transaction_id,description,qty,unit,sort_order", inList: { transaction_id: live.map(t => t.id) }, order: [{ col: "sort_order" }], enabled: detail && live.length > 0 });
+  const itemsOf = (id: string) => (eitems.data ?? []).filter(i => i.transaction_id === id).map(i => `${i.description} ${qty(i.qty)}${i.unit ? " " + i.unit : ""}`).join(", ");
   const rows = useMemo(() => {
     const m = new Map<string, Row>();
     for (const t of live) { const k = t.expense_category ?? "Other"; const r = m.get(k) ?? { cat: k, count: 0, amount: 0 }; r.count++; r.amount += n(t.amount); m.set(k, r); }
@@ -288,7 +293,7 @@ function ExpensesR({ from, to, project, account, accType, category, detail, setC
   if (list.isLoading) return <Loading />;
   if (detail) return <RTable rows={live} setCsv={setCsv} empty="No expenses for these filters"
     cols={[{ h: "Date", v: r => fmtDate(r.txn_date) }, { h: "No.", v: r => r.txn_no }, { h: "Category", v: r => r.expense_category, bold: true }, { h: "Project", v: r => r.project_code },
-      { h: "Paid from", v: r => r.account_name }, { h: "Mode", v: r => MODE_LABEL[r.mode] }, { h: "Description", v: r => r.description }, { h: "Amount", v: r => n(r.amount), money: true, total: true }]} />;
+      { h: "Paid from", v: r => r.account_name }, { h: "Mode", v: r => MODE_LABEL[r.mode] }, { h: "Items", v: r => itemsOf(r.id) || r.description }, { h: "Amount", v: r => n(r.amount), money: true, total: true }]} />;
   const total = rows.reduce((s, r) => s + r.amount, 0);
   return <RTable rows={rows} setCsv={setCsv} empty="No expenses for these filters" cols={[{ h: "Category", v: r => r.cat, bold: true }, { h: "Entries", v: r => r.count, num: true, total: true },
     { h: "Amount", v: r => r.amount, money: true, total: true }, { h: "Share", v: r => total ? `${(r.amount / total * 100).toFixed(1)}%` : "" }]} />;
@@ -340,17 +345,97 @@ function PartyStatement({ from, to, party, setCsv }: P) {
   );
 }
 
-function Purchases({ from, to, project, setCsv }: P) {
+function Purchases({ from, to, project, detail, setCsv }: P) {
   const list = useList("v_bill_balances", { eq: { bill_type: "supplier", project_id: project || undefined }, gte: { bill_date: from }, lte: { bill_date: to }, order: [{ col: "bill_date" }] });
-  const types = useList("bills", { select: "id,gst_type", inList: { id: (list.data ?? []).map(b => b.id) }, enabled: !!list.data?.length });
-  if (list.isLoading || types.isLoading) return <Loading />;
+  const ids = (list.data ?? []).map(b => b.id);
+  const types = useList("bills", { select: "id,gst_type", inList: { id: ids }, enabled: ids.length > 0 });
+  const items = useList("bill_items", { select: "id,bill_id,description,hsn,unit,qty,rate,gst_percent,amount,tax,sort_order", inList: { bill_id: ids }, order: [{ col: "sort_order" }], enabled: ids.length > 0 });
+  const parties = useList("parties", { select: "id,gstin", eq: { type: "supplier" } });
+  if (list.isLoading || types.isLoading || items.isLoading) return <Loading />;
   const t = (id: string) => (types.data ?? []).find(x => x.id === id)?.gst_type ?? "intra";
-  const rows = (list.data ?? []).filter(b => !b.is_void).map(b => ({ ...b, ...gstSplit(n(b.tax_amount), t(b.id)) } as Row));
-  return <RTable rows={rows} setCsv={setCsv}
-    cols={[{ h: "Date", v: r => fmtDate(r.bill_date) }, { h: "Bill", v: r => r.bill_no }, { h: "Supplier ref", v: r => r.vendor_ref }, { h: "Supplier", v: r => r.party_name },
-      { h: "Project", v: r => r.project_code }, { h: "GRN", v: r => r.grn_no }, { h: "Taxable", v: r => r.subtotal, money: true, total: true },
-      { h: "CGST", v: r => r.cgst, money: true, total: true }, { h: "SGST", v: r => r.sgst, money: true, total: true }, { h: "IGST", v: r => r.igst, money: true, total: true },
-      { h: "Total", v: r => r.total, money: true, total: true, bold: true }, { h: "Paid", v: r => r.paid, money: true, total: true }, { h: "Balance", v: r => r.balance, money: true, total: true }]} />;
+  const gstin = (pid: string) => (parties.data ?? []).find(x => x.id === pid)?.gstin ?? "";
+  const live = (list.data ?? []).filter(b => !b.is_void);
+  if (detail) {
+    const rows = live.flatMap(b => (items.data ?? []).filter(i => i.bill_id === b.id).map(i => ({ ...i, bill: b, ...gstSplit(n(i.tax), t(b.id)) } as Row)));
+    return <RTable rows={rows} setCsv={setCsv} empty="No supplier bills in this period"
+      cols={[{ h: "Date", v: r => fmtDate(r.bill.bill_date) }, { h: "Bill", v: r => r.bill.bill_no }, { h: "Supplier bill no.", v: r => r.bill.vendor_ref }, { h: "Supplier", v: r => r.bill.party_name },
+        { h: "GSTIN", v: r => gstin(r.bill.party_id) }, { h: "Item", v: r => r.description, bold: true }, { h: "HSN", v: r => r.hsn }, { h: "Qty", v: r => `${qty(r.qty)} ${r.unit ?? ""}` },
+        { h: "Rate", v: r => n(r.rate), money: true }, { h: "Taxable", v: r => n(r.amount), money: true, total: true }, { h: "GST %", v: r => `${n(r.gst_percent)}%` },
+        { h: "CGST", v: r => r.cgst, money: true, total: true }, { h: "SGST", v: r => r.sgst, money: true, total: true }, { h: "IGST", v: r => r.igst, money: true, total: true },
+        { h: "Line total", v: r => n(r.amount) + n(r.tax), money: true, total: true, bold: true }]} />;
+  }
+  const rows = live.map(b => {
+    const its = (items.data ?? []).filter(i => i.bill_id === b.id);
+    const withGst = its.filter(i => n(i.gst_percent) > 0), noGst = its.filter(i => n(i.gst_percent) === 0);
+    const rates = [...new Set(withGst.map(i => n(i.gst_percent)))].sort((a, c) => a - c);
+    const half = (g: number) => (g / 2).toString().replace(/\.0$/, "");
+    const rateText = rates.length === 0 ? "No GST" : rates.map(g => t(b.id) === "inter" ? `IGST ${g}%` : `${half(g)}% + ${half(g)}%`).join(", ");
+    return { ...b, ...gstSplit(n(b.tax_amount), t(b.id)), gstin: gstin(b.party_id), rateText,
+      taxable_gst: withGst.reduce((x, i) => x + n(i.amount), 0), non_gst: noGst.reduce((x, i) => x + n(i.amount), 0) } as Row;
+  });
+  return (
+    <div>
+      <RTable rows={rows} setCsv={setCsv} empty="No supplier bills in this period"
+        cols={[{ h: "Date", v: r => fmtDate(r.bill_date) }, { h: "Bill", v: r => r.bill_no }, { h: "Supplier bill no.", v: r => r.vendor_ref ?? "—" }, { h: "Supplier", v: r => r.party_name },
+          { h: "GSTIN", v: r => r.gstin || "—" }, { h: "Project", v: r => r.project_code }, { h: "GST rate", v: r => r.rateText },
+          { h: "Taxable @GST", v: r => r.taxable_gst, money: true, total: true }, { h: "Non-GST", v: r => r.non_gst, money: true, total: true },
+          { h: "CGST", v: r => r.cgst, money: true, total: true }, { h: "SGST", v: r => r.sgst, money: true, total: true }, { h: "IGST", v: r => r.igst, money: true, total: true },
+          { h: "Total", v: r => r.total, money: true, total: true, bold: true }, { h: "Paid", v: r => r.paid, money: true, total: true }, { h: "Balance", v: r => r.balance, money: true, total: true }]} />
+      <div className="px-6 py-3 text-xs text-ink-500">"GST rate" shows CGST + SGST for within-state bills and IGST for other-state bills. "Non-GST" is the part of a bill with 0% GST (e.g. transport), so GST is worked on "Taxable @GST" only. Choose "Item lines (HSN)" for each item with its HSN.</div>
+    </div>
+  );
+}
+
+function GstSummary({ from, to, project, setCsv }: P) {
+  const bills = useList("v_bill_balances", { select: "id,bill_type,bill_date,project_id,is_void", eq: { project_id: project || undefined }, gte: { bill_date: from }, lte: { bill_date: to } });
+  const bids = (bills.data ?? []).filter(b => !b.is_void).map(b => b.id);
+  const btypes = useList("bills", { select: "id,gst_type", inList: { id: bids }, enabled: bids.length > 0 });
+  const bitems = useList("bill_items", { select: "id,bill_id,gst_percent,amount,tax", inList: { bill_id: bids }, enabled: bids.length > 0 });
+  const exps = useList("v_transactions", { select: "id,txn_date,project_id,is_void", eq: { category: "expense", project_id: project || undefined }, gte: { txn_date: from }, lte: { txn_date: to } });
+  const eids = (exps.data ?? []).filter(e => !e.is_void).map(e => e.id);
+  const eitems = useList("expense_items", { select: "id,transaction_id,gst_percent,amount,tax", inList: { transaction_id: eids }, enabled: eids.length > 0 });
+  const ebills = useList("expense_bills", { select: "transaction_id,gst_type", inList: { transaction_id: eids }, enabled: eids.length > 0 });
+  const loading = [bills, btypes, bitems, exps, eitems, ebills].some(q => q.isLoading && q.fetchStatus !== "idle");
+  const { rows, bySource } = useMemo(() => {
+    const m = new Map<string, Row>(); const src = new Map<string, Row>();
+    const add = (date: string, source: string, rate: number, taxable: number, tax: number, type: string) => {
+      const month = date.slice(0, 7); const k = `${month}|${rate}`;
+      const sp = gstSplit(tax, type);
+      const r = m.get(k) ?? { month, rate, taxable: 0, cgst: 0, sgst: 0, igst: 0, gst: 0 };
+      r.taxable += taxable; r.cgst += sp.cgst; r.sgst += sp.sgst; r.igst += sp.igst; r.gst += tax; m.set(k, r);
+      const s2 = src.get(source) ?? { source, taxable: 0, cgst: 0, sgst: 0, igst: 0, gst: 0 };
+      s2.taxable += taxable; s2.cgst += sp.cgst; s2.sgst += sp.sgst; s2.igst += sp.igst; s2.gst += tax; src.set(source, s2);
+    };
+    for (const i of bitems.data ?? []) {
+      const b = (bills.data ?? []).find(x => x.id === i.bill_id); if (!b || n(i.gst_percent) === 0) continue;
+      add(b.bill_date, b.bill_type === "supplier" ? "Supplier bills" : "Contractor bills", n(i.gst_percent), n(i.amount), n(i.tax), (btypes.data ?? []).find(x => x.id === b.id)?.gst_type ?? "intra");
+    }
+    for (const i of eitems.data ?? []) {
+      const e = (exps.data ?? []).find(x => x.id === i.transaction_id); if (!e || n(i.gst_percent) === 0) continue;
+      add(e.txn_date, "Expenses (shop bills)", n(i.gst_percent), n(i.amount), n(i.tax), (ebills.data ?? []).find(x => x.transaction_id === e.id)?.gst_type ?? "intra");
+    }
+    return { rows: [...m.values()].sort((a, b) => a.month.localeCompare(b.month) || a.rate - b.rate), bySource: [...src.values()] };
+  }, [bills.data, btypes.data, bitems.data, exps.data, eitems.data, ebills.data]);
+  if (loading) return <Loading />;
+  const monthName = (m: string) => parseISO(m + "-01").toLocaleDateString("en-IN", { month: "long", year: "numeric" });
+  return (
+    <div>
+      <RTable rows={rows} setCsv={setCsv} empty="No GST on bills or expenses in this period"
+        cols={[{ h: "Month", v: r => monthName(r.month), bold: true }, { h: "GST rate", v: r => `${r.rate}%` }, { h: "Taxable value", v: r => r.taxable, money: true, total: true },
+          { h: "CGST", v: r => r.cgst, money: true, total: true }, { h: "SGST", v: r => r.sgst, money: true, total: true }, { h: "IGST", v: r => r.igst, money: true, total: true },
+          { h: "Total GST", v: r => r.gst, money: true, total: true, bold: true }]} />
+      {bySource.length > 0 && (
+        <div className="border-t border-slate-200 px-6 py-4">
+          <div className="mb-2 text-sm font-semibold">By source</div>
+          <table className="w-full max-w-3xl text-[13px]">
+            <thead><tr className="bg-slate-50"><th className="th">Source</th><th className="th text-right">Taxable</th><th className="th text-right">CGST</th><th className="th text-right">SGST</th><th className="th text-right">IGST</th><th className="th text-right">Total GST</th></tr></thead>
+            <tbody>{bySource.map(r => <tr key={r.source} className="border-t border-slate-100"><td className="px-3 py-2">{r.source}</td>{["taxable", "cgst", "sgst", "igst", "gst"].map(k => <td key={k} className="px-3 py-2 text-right tabular-nums">{inr(r[k])}</td>)}</tr>)}</tbody>
+          </table>
+        </div>
+      )}
+      <div className="px-6 pb-4 text-xs text-ink-500">Input GST paid on supplier bills, contractor bills and expense shop bills, by bill date. Lines at 0% GST (e.g. transport) are left out. Use it with your accountant for GST returns; costs in the P&L stay GST-inclusive.</div>
+    </div>
+  );
 }
 
 function ContractorWO({ project, setCsv }: P) {
@@ -374,26 +459,41 @@ function ContractorWO({ project, setCsv }: P) {
 function WageRegister({ from, to, project, team, setCsv }: P) {
   const emps = useEmployees();
   const teams = useTeams();
-  const lines = useList("v_wage_lines", { select: "id,employee_id,project_id,day_value,wage,work_date", gte: { work_date: from }, lte: { work_date: to }, eq: { project_id: project || undefined } });
-  const adj = useList("wage_adjustments", { select: "id,employee_id,kind,amount,project_id", gte: { adj_date: from }, lte: { adj_date: to } });
-  const tx = useList("v_transactions", { select: "id,employee_id,category,amount,is_void", inList: { category: ["wage_payment", "labour_advance"] }, gte: { txn_date: from }, lte: { txn_date: to } });
+  const projects = useProjects();
+  // everything up to the end of the period, so the opening balance includes earlier months
+  const lines = useList("v_wage_lines", { select: "id,employee_id,project_id,day_value,wage,work_date", lte: { work_date: to } });
+  const adj = useList("wage_adjustments", { select: "id,employee_id,kind,amount,project_id,adj_date", lte: { adj_date: to } });
+  const tx = useList("v_transactions", { select: "id,employee_id,category,amount,is_void,txn_date", inList: { category: ["wage_payment", "labour_advance"] }, lte: { txn_date: to } });
+  const code = (id: string) => (projects.data ?? []).find(p => p.id === id)?.code ?? "?";
   const rows = useMemo(() => (emps.data ?? []).filter(e => !team || e.team_id === team).map(e => {
-    const l = (lines.data ?? []).filter(x => x.employee_id === e.id);
-    const a = (adj.data ?? []).filter(x => x.employee_id === e.id && (!project || x.project_id === project || !x.project_id));
-    const t = (tx.data ?? []).filter(x => x.employee_id === e.id && !x.is_void);
-    const earned = l.reduce((s, x) => s + n(x.wage), 0), allow = a.filter(x => x.kind === "allowance").reduce((s, x) => s + n(x.amount), 0), ded = a.filter(x => x.kind === "deduction").reduce((s, x) => s + n(x.amount), 0);
-    const adv = t.filter(x => x.category === "labour_advance").reduce((s, x) => s + n(x.amount), 0), paid = t.filter(x => x.category === "wage_payment").reduce((s, x) => s + n(x.amount), 0);
-    return { code: e.code, name: e.name, team: (teams.data ?? []).find(x => x.id === e.team_id)?.name ?? "", days: l.reduce((s, x) => s + n(x.day_value), 0), earned, allow, ded, adv, paid, net: earned + allow - ded - adv - paid };
-  }).filter(r => r.days || r.allow || r.ded || r.adv || r.paid), [emps.data, teams.data, lines.data, adj.data, tx.data, team, project]);
-  if (lines.isLoading || emps.isLoading) return <Loading />;
+    const L = (lines.data ?? []).filter(x => x.employee_id === e.id), A = (adj.data ?? []).filter(x => x.employee_id === e.id), T = (tx.data ?? []).filter(x => x.employee_id === e.id && !x.is_void);
+    const inP = (d: string) => d >= from && d <= to;
+    const sgn = (a: Row) => a.kind === "allowance" ? n(a.amount) : -n(a.amount);
+    const opening = L.filter(x => x.work_date < from).reduce((s, x) => s + n(x.wage), 0) + A.filter(x => x.adj_date < from).reduce((s, x) => s + sgn(x), 0)
+      - T.filter(x => x.txn_date < from).reduce((s, x) => s + n(x.amount), 0);
+    const LP = L.filter(x => inP(x.work_date)), AP = A.filter(x => inP(x.adj_date)), TP = T.filter(x => inP(x.txn_date));
+    const LS = project ? LP.filter(x => x.project_id === project) : LP;   // site filter: that site's days & earnings
+    const bySite = new Map<string, { d: number; w: number }>();
+    for (const x of LP) { const c = bySite.get(x.project_id) ?? { d: 0, w: 0 }; c.d += n(x.day_value); c.w += n(x.wage); bySite.set(x.project_id, c); }
+    const sites = [...bySite.entries()].sort((a, b) => b[1].d - a[1].d).map(([pid, c]) => `${code(pid)} ${qty(c.d)}d ${inr(c.w)}`).join(" · ");
+    const earned = LS.reduce((s, x) => s + n(x.wage), 0), earnedAll = LP.reduce((s, x) => s + n(x.wage), 0);
+    const allow = AP.filter(x => x.kind === "allowance").reduce((s, x) => s + n(x.amount), 0), ded = AP.filter(x => x.kind === "deduction").reduce((s, x) => s + n(x.amount), 0);
+    const adv = TP.filter(x => x.category === "labour_advance").reduce((s, x) => s + n(x.amount), 0), paid = TP.filter(x => x.category === "wage_payment").reduce((s, x) => s + n(x.amount), 0);
+    return { code: e.code, name: e.name, team: (teams.data ?? []).find(x => x.id === e.team_id)?.name ?? "", sites, days: LS.reduce((s, x) => s + n(x.day_value), 0), earned,
+      opening, allow, ded, adv, paid, closing: opening + earnedAll + allow - ded - adv - paid, active: LS.length > 0 || (!project && (AP.length > 0 || TP.length > 0)) };
+  }).filter(r => r.active || (!project && Math.abs(r.closing) > 0.009)), [emps.data, teams.data, lines.data, adj.data, tx.data, team, project, from, to, projects.data]);
+  if (lines.isLoading || emps.isLoading || tx.isLoading) return <Loading />;
   return (
     <div>
       <RTable rows={rows} setCsv={setCsv} empty="No wages in this period"
-        cols={[{ h: "Code", v: r => r.code }, { h: "Worker", v: r => r.name, bold: true }, { h: "Team", v: r => r.team }, { h: "Days", v: r => r.days, num: true, total: true },
-          { h: "Earned", v: r => r.earned, money: true, total: true }, { h: "Allowances", v: r => r.allow, money: true, total: true }, { h: "Deductions", v: r => r.ded, money: true, total: true },
+        cols={[{ h: "Code", v: r => r.code }, { h: "Worker", v: r => r.name, bold: true }, { h: "Team", v: r => r.team }, { h: "Sites (days · wages)", v: r => r.sites },
+          { h: "Opening balance", v: r => r.opening, money: true, total: true, cls: r => r.opening < 0 ? "text-amber-700" : "text-ink-500" },
+          { h: project ? "Days (this site)" : "Days", v: r => r.days, num: true, total: true },
+          { h: project ? "Earned (this site)" : "Earned", v: r => r.earned, money: true, total: true },
+          { h: "Allowances", v: r => r.allow, money: true, total: true }, { h: "Deductions", v: r => r.ded, money: true, total: true },
           { h: "Advances", v: r => r.adv, money: true, total: true }, { h: "Paid", v: r => r.paid, money: true, total: true },
-          { h: "Net for period", v: r => r.net, money: true, total: true, bold: true, cls: r => r.net < 0 ? "text-amber-700" : undefined }]} />
-      <div className="px-6 py-3 text-xs text-ink-500">Net for period = earned + allowances − deductions − advances − paid, for this period only. Running balances (including earlier weeks) are on Attendance → Wages.{project ? " Payments and advances are not tagged to sites, so they show company-wide for each worker." : ""}</div>
+          { h: "Closing balance", v: r => r.closing, money: true, total: true, bold: true, cls: r => r.closing < 0 ? "text-amber-700" : undefined }]} />
+      <div className="px-6 py-3 text-xs text-ink-500">Closing balance = opening balance + earned (all sites) + allowances − deductions − advances − paid. A minus balance means the worker has taken more than earned (advance still to recover). Opening balance carries earlier months, so this period is never mixed with them.{project ? " Days and earnings are for the chosen site; balances are for the whole worker, because a worker is paid as one person." : ""}</div>
     </div>
   );
 }
@@ -403,29 +503,36 @@ function AttendanceSummary({ from, to, project, team, setCsv }: P) {
   const teams = useTeams();
   const projects = useProjects();
   const att = useList("attendance", { select: "id,employee_id,project_id,day_value,is_leave,work_date", gte: { work_date: from }, lte: { work_date: to }, eq: { project_id: project || undefined } });
+  const code = (id: string) => (projects.data ?? []).find(p => p.id === id)?.code ?? "?";
   const rows = useMemo(() => {
     const out: Row[] = [];
     for (const e of emps.data ?? []) {
       if (team && e.team_id !== team) continue;
       const a = (att.data ?? []).filter(x => x.employee_id === e.id);
       if (!a.length) continue;
-      const bySite = [...new Set(a.map(x => x.project_id))].map(id => (projects.data ?? []).find(p => p.id === id)?.code).filter(Boolean).join(", ");
-      out.push({ code: e.code, name: e.name, team: (teams.data ?? []).find(t => t.id === e.team_id)?.name ?? "", sites: bySite,
-        ...(() => {
-          const byDay = new Map<string, { dv: number; leave: boolean }>();
-          for (const x of a) { const c = byDay.get(x.work_date) ?? { dv: 0, leave: false }; c.dv += n(x.day_value); c.leave = c.leave || x.is_leave; byDay.set(x.work_date, c); }
-          const d = [...byDay.values()];
-          return { present: d.filter(x => !x.leave && x.dv > 0).length, half: d.filter(x => x.dv === 0.5).length, ot: d.filter(x => x.dv > 1).length,
-            absent: d.filter(x => !x.leave && x.dv === 0).length, leave: d.filter(x => x.leave).length, days: d.reduce((s, x) => s + x.dv, 0) };
-        })() });
+      // each site entry is counted as what it is: 1 = full day, 0.5 = half day, more than 1 = overtime
+      const worked = a.filter(x => !x.is_leave && n(x.day_value) > 0);
+      const bySite = new Map<string, number>();
+      for (const x of worked) bySite.set(x.project_id, (bySite.get(x.project_id) ?? 0) + n(x.day_value));
+      out.push({ code: e.code, name: e.name, team: (teams.data ?? []).find(t => t.id === e.team_id)?.name ?? "",
+        sites: [...bySite.entries()].sort((p, q) => q[1] - p[1]).map(([pid, d]) => `${code(pid)} ${qty(d)}`).join(" · "),
+        daysWorked: new Set(worked.map(x => x.work_date)).size,
+        full: worked.filter(x => n(x.day_value) === 1).length, half: worked.filter(x => n(x.day_value) === 0.5).length, ot: worked.filter(x => n(x.day_value) > 1).length,
+        absent: a.filter(x => !x.is_leave && n(x.day_value) === 0).length, leave: a.filter(x => x.is_leave).length, days: worked.reduce((s, x) => s + n(x.day_value), 0) });
     }
     return out;
   }, [emps.data, teams.data, att.data, projects.data, team]);
   if (att.isLoading) return <Loading />;
-  return <RTable rows={rows} setCsv={setCsv} empty="No attendance in this period"
-    cols={[{ h: "Code", v: r => r.code }, { h: "Worker", v: r => r.name, bold: true }, { h: "Team", v: r => r.team }, { h: "Sites", v: r => r.sites },
-      { h: "Days present", v: r => r.present, num: true, total: true }, { h: "Half days", v: r => r.half, num: true, total: true }, { h: "Overtime days", v: r => r.ot, num: true, total: true },
-      { h: "Absent", v: r => r.absent, num: true, total: true }, { h: "Leave", v: r => r.leave, num: true, total: true }, { h: "Man-days", v: r => r.days, num: true, total: true, bold: true }]} />;
+  return (
+    <div>
+      <RTable rows={rows} setCsv={setCsv} empty="No attendance in this period"
+        cols={[{ h: "Code", v: r => r.code }, { h: "Worker", v: r => r.name, bold: true }, { h: "Team", v: r => r.team }, { h: "Days by site", v: r => r.sites },
+          { h: "Days worked", v: r => r.daysWorked, num: true, total: true }, { h: "Full days", v: r => r.full, num: true, total: true }, { h: "Half days", v: r => r.half, num: true, total: true },
+          { h: "Overtime days", v: r => r.ot, num: true, total: true }, { h: "Absent", v: r => r.absent, num: true, total: true }, { h: "Leave", v: r => r.leave, num: true, total: true },
+          { h: "Man-days", v: r => r.days, num: true, total: true, bold: true }]} />
+      <div className="px-6 py-3 text-xs text-ink-500">Each site entry counts as what it is: 1 = full day, ½ = half day, 1.5 or 2 = overtime. A worker at two sites on one day (1 + ½) shows 1 full day + 1 half day, 1 day worked and 1.5 man-days.</div>
+    </div>
+  );
 }
 
 function MaterialsR({ from, to, project, setCsv }: P) {

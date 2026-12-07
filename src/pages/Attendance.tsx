@@ -132,6 +132,7 @@ function WeekSheet({ week, projectId, teamId, rules }: { week: string; projectId
                   </th>
                 ))}
                 <th className="th text-right" title="Days at this site">Days here</th>
+                <th className="th text-right" title="This week at every site, with the split">All sites</th>
               </tr>
             </thead>
             <tbody>
@@ -166,6 +167,13 @@ function WeekSheet({ week, projectId, teamId, rules }: { week: string; projectId
                           );
                         })}
                         <td className="td text-right font-semibold tabular-nums">{qty(total)}</td>
+                        {(() => {
+                          const bySite = new Map<string, number>();
+                          for (const d of days) for (const e of ((map.get(w.id + d)?.entries as Row[] | undefined) ?? [])) if (n(e.day_value) > 0) bySite.set(e.project_id, (bySite.get(e.project_id) ?? 0) + n(e.day_value));
+                          const all = [...bySite.values()].reduce((a, b) => a + b, 0);
+                          const split = [...bySite.entries()].sort((a, b) => b[1] - a[1]).map(([pid, d]) => `${projCode(pid)} ${qty(d)}`).join(" · ");
+                          return <td className="td text-right tabular-nums" title={split}><div className="font-semibold">{qty(all)}</div>{bySite.size > 1 && <div className="whitespace-nowrap text-[10.5px] text-violet-700">{split}</div>}</td>;
+                        })()}
                       </tr>
                     );
                   })}
@@ -177,6 +185,7 @@ function WeekSheet({ week, projectId, teamId, rules }: { week: string; projectId
                 <td className="sticky left-0 bg-slate-50 px-4 py-2.5">Man-days</td>
                 {days.map(d => <td key={d} className="px-2 py-2.5 text-center tabular-nums">{qty(dayTotal(d))}</td>)}
                 <td className="px-4 py-2.5 text-right tabular-nums">{qty(days.reduce((s, d) => s + dayTotal(d), 0))}</td>
+                <td className="px-4 py-2.5" />
               </tr>
             </tfoot>
           </table>
@@ -238,7 +247,7 @@ function MobileDay({ days, workers, map, projectId, teamName, projCode, onOpen }
 
 function FragmentRows({ team, count, children }: { team: string; count: number; children: React.ReactNode }) {
   return <>
-    <tr><td colSpan={9} className="border-b border-slate-200 bg-slate-50 px-4 py-1.5 text-xs font-semibold uppercase tracking-wide text-ink-500"><Users className="mr-1.5 inline h-3.5 w-3.5" />{team} · {count}</td></tr>
+    <tr><td colSpan={10} className="border-b border-slate-200 bg-slate-50 px-4 py-1.5 text-xs font-semibold uppercase tracking-wide text-ink-500"><Users className="mr-1.5 inline h-3.5 w-3.5" />{team} · {count}</td></tr>
     {children}
   </>;
 }
@@ -381,7 +390,7 @@ function WageSheet({ week, projectId, teamId }: { week: string; projectId: strin
   return (
     <div className="pb-8">
       <div className="no-print flex flex-wrap items-center justify-between gap-2 px-6 py-3">
-        <div className="text-sm text-ink-600">Balance due = previous balance + earned + allowances − deductions − advances − paid. {projectId && <Badge tone="blue">Showing workers who worked on the selected site</Badge>}</div>
+        <div className="text-sm text-ink-600">Balance due = previous balance + earned + allowances − deductions − advances − paid. {projectId && <Badge tone="blue">Site filter: days and earnings are this site's share; advance, paid and balance are for the whole worker (all sites)</Badge>}</div>
         <div className="flex gap-2">
           <button className="btn-secondary" onClick={() => openForm("wagepay", { kind: "labour_advance" })}>Give advance</button>
           <button className="btn-primary" disabled={!rows.some(r => n(r.balance) > 0)} onClick={() => setTeamPay(true)}>Pay wages ({inr(rows.reduce((s, r) => s + Math.max(0, n(r.balance)), 0))})</button>
@@ -393,8 +402,8 @@ function WageSheet({ week, projectId, teamId }: { week: string; projectId: strin
             <thead><tr>
               <th className="th">Worker</th>
               {days.map(d => <th key={d} className="th text-center">{dayName(d)}<br /><span className="normal-case">{dayNum(d)}</span></th>)}
-              <th className="th text-right">Days</th><th className="th text-right">Earned</th><th className="th text-right" title="Transport allowance and other allowances, less deductions">Transport<br />Allowance</th><th className="th text-right">Advance</th>
-              <th className="th text-right">Paid</th><th className="th text-right">Prev. bal.</th><th className="th text-right">Balance</th><th className="th no-print" />
+              <th className="th text-right">{projectId ? "Days (site)" : "Days"}</th><th className="th text-right">{projectId ? "Earned (site)" : "Earned"}</th><th className="th text-right" title="Transport allowance and other allowances, less deductions">Transport<br />Allowance</th><th className="th text-right">Advance</th>
+              <th className="th text-right">Paid</th><th className="th text-right">Prev. bal.</th><th className="th text-right">{projectId ? <>Balance<br />(all sites)</> : "Balance"}</th><th className="th no-print" />
             </tr></thead>
             <tbody>
               {rows.map(r => (
@@ -511,6 +520,8 @@ function MonthRegister({ month, projectId, teamId, fin }: { month: string; proje
   const att = useList("attendance", { select: "employee_id,project_id,work_date,day_value,is_leave", gte: { work_date: start }, lte: { work_date: end }, eq: projectId ? { project_id: projectId } : {} });
   const wages = useList("v_wage_lines", { select: "employee_id,wage,work_date,project_id", gte: { work_date: start }, lte: { work_date: end }, eq: projectId ? { project_id: projectId } : {}, enabled: fin });
   const emps = useEmployees();
+  const projects = useProjects();
+  const code = (id: string) => (projects.data ?? []).find(p => p.id === id)?.code ?? "?";
   const map = useMemo(() => buildDayMap(att.data), [att.data]);
   const wageBy = useMemo(() => { const m = new Map<string, number>(); for (const w of wages.data ?? []) m.set(w.employee_id, (m.get(w.employee_id) ?? 0) + n(w.wage)); return m; }, [wages.data]);
   const list = (emps.data ?? []).filter(e => (!teamId || e.team_id === teamId) && (att.data ?? []).some(a => a.employee_id === e.id));
@@ -519,20 +530,34 @@ function MonthRegister({ month, projectId, teamId, fin }: { month: string; proje
   return (
     <div className="overflow-x-auto px-6 py-4">
       <table className="w-full border border-slate-200 text-xs">
-        <thead><tr><th className="th sticky left-0 bg-white">Worker</th>{days.map(d => <th key={d} className={cx("border-l border-slate-100 px-1 py-2 text-center font-semibold text-ink-500", parseISO(d).getDay() === 0 && "bg-slate-50")}>{dayNum(d)}</th>)}<th className="th text-right">Days</th>{fin && <th className="th text-right">Wages</th>}</tr></thead>
+        <thead><tr><th className="th sticky left-0 bg-white">Worker</th>{days.map(d => <th key={d} className={cx("border-l border-slate-100 px-1 py-2 text-center font-semibold text-ink-500", parseISO(d).getDay() === 0 && "bg-slate-50")}>{dayNum(d)}</th>)}<th className="th text-right">Days</th><th className="th">By site</th>{fin && <th className="th text-right">Wages</th>}</tr></thead>
         <tbody>{list.map(e => {
           const total = days.reduce((s, d) => s + n(map.get(e.id + d)?.day_value), 0);
           return (
             <tr key={e.id} className="border-t border-slate-100">
               <td className="sticky left-0 bg-white px-3 py-1.5 text-sm"><div className="font-medium">{e.name}</div><div className="text-[11px] text-ink-500">{e.code}</div></td>
-              {days.map(d => { const r = map.get(e.id + d); return <td key={d} className={cx("border-l border-slate-100 px-1 py-1.5 text-center tabular-nums", r?.is_leave && "bg-amber-50 text-amber-700", r && !r.is_leave && n(r.day_value) === 0 && "bg-red-50 text-red-600")}>{!r ? "" : r.is_leave ? "L" : n(r.day_value) === 0 ? "A" : qty(r.day_value)}</td>; })}
+              {days.map(d => {
+                const r = map.get(e.id + d);
+                const parts = ((r?.entries as Row[] | undefined) ?? []).filter(x => n(x.day_value) > 0).sort((a, b) => n(b.day_value) - n(a.day_value));
+                const multi = parts.length > 1;   // two sites that day: show 1+½ and the sites
+                const tip = parts.map(x => `${code(x.project_id)}: ${qty(x.day_value)}`).join(", ");
+                return <td key={d} title={tip || undefined} className={cx("border-l border-slate-100 px-1 py-1.5 text-center tabular-nums", r?.is_leave && "bg-amber-50 text-amber-700", r && !r.is_leave && n(r.day_value) === 0 && "bg-red-50 text-red-600", multi && "bg-violet-50 text-violet-800")}>
+                  {!r ? "" : r.is_leave ? "L" : n(r.day_value) === 0 ? "A" : multi ? parts.map(x => n(x.day_value) === 0.5 ? "½" : qty(x.day_value)).join("+") : qty(r.day_value)}
+                </td>;
+              })}
               <td className="px-3 py-1.5 text-right text-sm font-semibold tabular-nums">{qty(total)}</td>
+              <td className="whitespace-nowrap px-3 py-1.5 text-[11px] text-ink-600">{(() => {
+                const m = new Map<string, number>();
+                for (const d of days) for (const x of ((map.get(e.id + d)?.entries as Row[] | undefined) ?? [])) if (n(x.day_value) > 0) m.set(x.project_id, (m.get(x.project_id) ?? 0) + n(x.day_value));
+                return [...m.entries()].sort((a, b) => b[1] - a[1]).map(([pid, v]) => `${code(pid)} ${qty(v)}`).join(" · ");
+              })()}</td>
               {fin && <td className="px-3 py-1.5 text-right text-sm tabular-nums">{inr(wageBy.get(e.id) ?? 0)}</td>}
             </tr>
           );
         })}</tbody>
-        <tfoot><tr className="bg-slate-50 text-sm font-semibold"><td className="sticky left-0 bg-slate-50 px-3 py-2">Total</td>{days.map(d => <td key={d} className="px-1 py-2 text-center text-xs tabular-nums">{qty(list.reduce((s, e) => s + n(map.get(e.id + d)?.day_value), 0)) || ""}</td>)}
+        <tfoot><tr className="bg-slate-50 text-sm font-semibold"><td className="sticky left-0 bg-slate-50 px-3 py-2">Total</td>{days.map(d => <td key={d} className="px-1 py-2 text-center text-xs tabular-nums">{(() => { const t = list.reduce((s, e) => s + n(map.get(e.id + d)?.day_value), 0); return t ? qty(t) : ""; })()}</td>)}
           <td className="px-3 py-2 text-right tabular-nums">{qty(list.reduce((s, e) => s + days.reduce((x, d) => x + n(map.get(e.id + d)?.day_value), 0), 0))}</td>
+          <td />
           {fin && <td className="px-3 py-2 text-right tabular-nums">{inr([...wageBy.values()].reduce((s, v) => s + v, 0))}</td>}</tr></tfoot>
       </table>
     </div>

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { Modal, Field, Input, Textarea, MoneyInput, Select, Spinner, Badge } from "../ui";
 import { AccountSelect, CategorySelect, ModeSelect, PartySelect, ProjectSelect, EmployeeSelect, useAccounts } from "../pickers";
-import { useAction, useList, insertRow, updateRow, rpc, clean, type Row } from "@/lib/data";
+import { useAction, useList, insertRow, updateRow, rpc, clean, fetchAll, type Row } from "@/lib/data";
+import { GstLines, GstTypeSelect, gstTypeFor, useCompanyGstin, type GstType } from "../gst";
 import { inr, n, todayISO, fmtDate } from "@/lib/format";
 import { toast } from "../toast";
 
@@ -22,29 +23,97 @@ function useBalanceWarning(accountId: string, amount: string, editingAmount = 0)
   return after < 0 ? `This takes ${acc.name} below zero (${inr(after)}). Check the account or add funds first.` : null;
 }
 
-// ---------------- Expense ----------------
+// ---------------- Expense (one shop bill, one or more items) ----------------
+type Item = { description: string; qty: string; unit: string; rate: string; gst_percent: string; hsn?: string };
+const blankItem = (): Item => ({ description: "", qty: "1", unit: "", rate: "", gst_percent: "0" });
+const lineAmt = (it: Item) => Math.round(n(it.qty) * n(it.rate) * 100) / 100;
+const lineTax = (it: Item) => Math.round(lineAmt(it) * n(it.gst_percent)) / 100;
+
 export function ExpenseForm({ open, onClose, initial, projectId }: Base & { initial?: Row; projectId?: string }) {
-  const blank = { txn_date: todayISO(), account_id: "", amount: "", expense_category_id: "", project_id: projectId ?? "", mode: "cash", reference: "", description: "" };
+  const blank = { txn_date: todayISO(), account_id: "", expense_category_id: "", project_id: projectId ?? "", mode: "cash", reference: "", description: "", vendor_name: "", vendor_gstin: "" };
   const [f, setF] = useState<Row>(blank);
-  useEffect(() => { if (open) setF(initial ? { ...blank, ...initial, amount: String(initial.amount) } : blank); /* eslint-disable-next-line */ }, [open, initial]);
-  const warn = useBalanceWarning(f.account_id, f.amount, initial ? n(initial.amount) : 0);
-  const save = useAction(async () => {
-    const v = clean({ ...f, amount: n(f.amount), direction: "out", category: "expense" });
-    if (initial?.id) await updateRow("transactions", initial.id, { txn_date: v.txn_date, account_id: v.account_id, amount: v.amount, expense_category_id: v.expense_category_id, project_id: v.project_id, mode: v.mode, reference: v.reference, description: v.description });
-    else await insertRow("transactions", v);
-  }, initial ? "Expense updated" : "Expense recorded");
-  const ok = f.account_id && n(f.amount) > 0 && f.expense_category_id;
+  const [items, setItems] = useState<Item[]>([blankItem()]);
+  const [gstType, setGstType] = useState<GstType>("intra");
+  const [gstTouched, setGstTouched] = useState(false);
+  const companyGstin = useCompanyGstin();
+  const materials = useList("materials", { select: "id,name,unit,hsn", order: [{ col: "name" }] });
+  useEffect(() => {
+    if (!open) return;
+    setGstTouched(!!initial?.id);
+    if (!initial?.id) { setF(blank); setItems([blankItem()]); setGstType("intra"); return; }
+    setF({ ...blank, ...initial, description: initial.description ?? "" });
+    // load the bill's items; an older single-amount expense opens as one item
+    Promise.all([
+      fetchAll("expense_items", { eq: { transaction_id: initial.id }, order: [{ col: "sort_order" }] }),
+      fetchAll("expense_bills", { eq: { transaction_id: initial.id }, order: [{ col: "transaction_id" }] }),
+    ]).then(([its, eb]) => {
+      setItems(its.length ? its.map(x => ({ description: x.description, qty: String(n(x.qty)), unit: x.unit ?? "", rate: String(n(x.rate)), gst_percent: String(n(x.gst_percent)), hsn: x.hsn ?? "" }))
+        : [{ description: initial.description || "Expense", qty: "1", unit: "", rate: String(n(initial.amount)), gst_percent: "0" }]);
+      const b = eb[0];
+      if (b) { setF(x => ({ ...x, vendor_name: b.vendor_name ?? "", vendor_gstin: b.vendor_gstin ?? "" })); setGstType(b.gst_type ?? "intra"); }
+    });
+    /* eslint-disable-next-line */
+  }, [open, initial]);
+  useEffect(() => { if (!gstTouched && f.vendor_gstin) setGstType(gstTypeFor(companyGstin, f.vendor_gstin)); }, [f.vendor_gstin, companyGstin, gstTouched]);
+  const sub = items.reduce((t, it) => t + lineAmt(it), 0);
+  const tax = Math.round(items.reduce((t, it) => t + lineTax(it), 0) * 100) / 100;
+  const total = Math.round((sub + tax) * 100) / 100;
+  const warn = useBalanceWarning(f.account_id, String(total), initial ? n(initial.amount) : 0);
+  const setItem = (k: number, patch: Partial<Item>) => setItems(items.map((it, i) => i === k ? { ...it, ...patch } : it));
+  const pickMaterial = (k: number, name: string) => {
+    const m = (materials.data ?? []).find(x => x.name.toLowerCase() === name.trim().toLowerCase());
+    setItem(k, { description: name, ...(m && !items[k].unit ? { unit: m.unit ?? "" } : {}) });
+  };
+  const save = useAction(() => rpc("save_expense", {
+    p_id: initial?.id ?? null,
+    p_header: { ...f, gst_type: gstType },
+    p_items: items.filter(it => it.description.trim() && n(it.qty) > 0).map(it => ({ description: it.description.trim(), qty: n(it.qty), unit: it.unit || null, rate: n(it.rate), gst_percent: n(it.gst_percent), hsn: it.hsn || null })),
+  }), initial ? "Expense updated" : "Expense recorded");
+  const ok = f.account_id && f.expense_category_id && total > 0 && items.some(it => it.description.trim() && n(it.qty) > 0);
   return (
-    <Modal open={open} onClose={onClose} title={initial ? "Edit expense" : "Record expense"} footer={<Footer onClose={onClose} busy={save.isPending} disabled={!ok} />}>
-      <form id="mform" onSubmit={e => { e.preventDefault(); save.mutate(undefined, { onSuccess: onClose }); }} className="grid grid-cols-2 gap-4">
-        <Field label="Date" required><Input type="date" value={f.txn_date} onChange={e => setF({ ...f, txn_date: e.target.value })} /></Field>
-        <Field label="Amount" required><MoneyInput value={f.amount} onChange={v => setF({ ...f, amount: v })} /></Field>
-        <Field label="Category" required><CategorySelect value={f.expense_category_id} onChange={v => setF({ ...f, expense_category_id: v })} /></Field>
-        <Field label="Project / site" hint="Leave empty for company overhead"><ProjectSelect value={f.project_id} onChange={v => setF({ ...f, project_id: v })} placeholder="Company overhead (no project)" /></Field>
-        <Field label="Paid from" required error={warn}><AccountSelect value={f.account_id} onChange={v => setF({ ...f, account_id: v })} /></Field>
-        <Field label="Mode"><ModeSelect value={f.mode} onChange={v => setF({ ...f, mode: v })} /></Field>
-        <Field label="Reference / bill no."><Input value={f.reference ?? ""} onChange={e => setF({ ...f, reference: e.target.value })} /></Field>
-        <Field label="Description"><Input value={f.description ?? ""} onChange={e => setF({ ...f, description: e.target.value })} placeholder="e.g. Diesel for mixer" /></Field>
+    <Modal open={open} onClose={onClose} width="max-w-3xl" title={initial ? "Edit expense" : "Record expense"} footer={<Footer onClose={onClose} busy={save.isPending} disabled={!ok} label={`Save ${inr(total)}`} />}>
+      <form id="mform" onSubmit={e => { e.preventDefault(); save.mutate(undefined, { onSuccess: onClose }); }} className="space-y-4">
+        <div className="grid grid-cols-2 gap-4 md:grid-cols-3">
+          <Field label="Date" required><Input type="date" value={f.txn_date} onChange={e => setF({ ...f, txn_date: e.target.value })} /></Field>
+          <Field label="Category" required><CategorySelect value={f.expense_category_id} onChange={v => setF({ ...f, expense_category_id: v })} /></Field>
+          <Field label="Project / site" hint="Empty = company overhead"><ProjectSelect value={f.project_id} onChange={v => setF({ ...f, project_id: v })} placeholder="Company overhead (no project)" /></Field>
+          <Field label="Paid from" required error={warn}><AccountSelect value={f.account_id} onChange={v => setF({ ...f, account_id: v })} /></Field>
+          <Field label="Mode"><ModeSelect value={f.mode} onChange={v => setF({ ...f, mode: v })} /></Field>
+          <Field label="Bill / reference no."><Input value={f.reference ?? ""} onChange={e => setF({ ...f, reference: e.target.value })} /></Field>
+          <Field label="Shop / vendor"><Input value={f.vendor_name ?? ""} onChange={e => setF({ ...f, vendor_name: e.target.value })} placeholder="optional" /></Field>
+          <Field label="Shop GSTIN"><Input value={f.vendor_gstin ?? ""} onChange={e => setF({ ...f, vendor_gstin: e.target.value.toUpperCase() })} placeholder="optional" maxLength={15} /></Field>
+          <Field label="Note"><Input value={f.description ?? ""} onChange={e => setF({ ...f, description: e.target.value })} placeholder="optional — item names are used if empty" /></Field>
+        </div>
+        <div className="rounded-lg border border-slate-200">
+          <table className="w-full text-sm">
+            <thead><tr className="bg-slate-50">
+              <th className="th">Item</th><th className="th w-20 text-right">Qty</th><th className="th w-16">Unit</th><th className="th w-28 text-right">Rate</th>
+              <th className="th w-24 text-right">GST %</th><th className="th w-28 text-right">Amount</th><th className="th w-8" />
+            </tr></thead>
+            <tbody>{items.map((it, k) => (
+              <tr key={k} className="border-t border-slate-100">
+                <td className="px-2 py-1"><Input aria-label={`Item ${k + 1}`} list="exp-materials" value={it.description} onChange={e => pickMaterial(k, e.target.value)} placeholder="e.g. Thinner" /></td>
+                <td className="px-1 py-1"><Input aria-label={`Qty ${k + 1}`} type="number" min="0" step="any" className="text-right" value={it.qty} onChange={e => setItem(k, { qty: e.target.value })} /></td>
+                <td className="px-1 py-1"><Input aria-label={`Unit ${k + 1}`} value={it.unit} onChange={e => setItem(k, { unit: e.target.value })} placeholder="nos" /></td>
+                <td className="px-1 py-1"><MoneyInput value={it.rate} onChange={v => setItem(k, { rate: v })} /></td>
+                <td className="px-1 py-1"><Select aria-label={`GST ${k + 1}`} className="min-w-[84px] pr-7" value={it.gst_percent} onChange={e => setItem(k, { gst_percent: e.target.value })}>{["0", "5", "12", "18", "28"].map(g => <option key={g} value={g}>{g}%</option>)}</Select></td>
+                <td className="px-3 py-1 text-right tabular-nums">{inr(lineAmt(it) + lineTax(it))}</td>
+                <td className="px-1 py-1 text-center">{items.length > 1 && <button type="button" className="text-ink-400 hover:text-red-600" aria-label="Remove item" onClick={() => setItems(items.filter((_, i) => i !== k))}>×</button>}</td>
+              </tr>))}
+            </tbody>
+          </table>
+          <datalist id="exp-materials">{(materials.data ?? []).map(m => <option key={m.id} value={m.name} />)}</datalist>
+          <div className="flex flex-wrap items-start justify-between gap-4 border-t border-slate-100 p-3">
+            <button type="button" className="btn-secondary py-1.5" onClick={() => setItems([...items, blankItem()])}>+ Add item</button>
+            <div className="w-64 space-y-1 text-sm">
+              <div className="flex justify-between"><span className="text-ink-500">Items</span><span className="tabular-nums">{inr(sub)}</span></div>
+              {tax > 0 && <GstLines tax={tax} type={gstType} />}
+              {tax > 0 && <GstTypeSelect className="py-1 text-xs" value={gstType} onChange={v => { setGstType(v); setGstTouched(true); }} />}
+              <div className="flex justify-between border-t border-slate-200 pt-1 font-semibold"><span>Bill total</span><span className="tabular-nums">{inr(total)}</span></div>
+            </div>
+          </div>
+        </div>
+        <div className="text-xs text-ink-500">One shop bill = one entry in the cash book, with the items listed inside it.</div>
       </form>
     </Modal>
   );

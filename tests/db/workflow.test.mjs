@@ -316,6 +316,49 @@ console.log("\n13. Two sites in one day, and team wage batches (03 Dec feedback)
   check("Supervisor cannot void a batch", !!(await as("sup", "SELECT batch_action($1,'void','x')", [bid])).error);
 }
 
+console.log("\n14. Expense with several items, GST detail, wage sheet by site (07 Dec feedback)");
+{
+  const cat = (await one("acc", "SELECT id FROM expense_categories WHERE deleted_at IS NULL ORDER BY name LIMIT 1")).id;
+  const pettyBefore = num((await one("acc", "SELECT balance FROM v_account_balances WHERE id=$1", [petty.id])).balance);
+  const items = [{ description: "Thinner", qty: 2, unit: "ltr", rate: 50 }, { description: "1in Wire", qty: 1, rate: 300 }, { description: "Paint brush", qty: 2, rate: 100, gst_percent: 18 }];
+  const eid = (await one("acc", "SELECT save_expense(NULL, $1, $2) id", [J({ txn_date: "2026-12-07", account_id: petty.id, expense_category_id: cat, project_id: proj.id, mode: "cash", reference: "SHOP-77", vendor_name: "Sri Hardware", vendor_gstin: "33abcde1234f1z5" }), J(items)])).id;
+  const t = await one("acc", "SELECT amount, description, reference FROM transactions WHERE id=$1", [eid]);
+  check("One shop bill with 3 items = ONE expense entry", (await must("acc", "SELECT 1 FROM transactions WHERE reference='SHOP-77'")).length === 1);
+  check("Bill total = items + GST (100 + 300 + 200 + 36 = ₹636)", num(t.amount) === 636, t.amount);
+  check("Cash book description lists the items", /Thinner, 1in Wire, Paint brush/.test(t.description), t.description);
+  check("Items saved with qty, rate, GST", (await must("acc", "SELECT * FROM expense_items WHERE transaction_id=$1", [eid])).length === 3);
+  check("Shop GSTIN saved (upper-case)", (await one("acc", "SELECT vendor_gstin FROM expense_bills WHERE transaction_id=$1", [eid])).vendor_gstin === "33ABCDE1234F1Z5");
+  const pettyAfter = num((await one("acc", "SELECT balance FROM v_account_balances WHERE id=$1", [petty.id])).balance);
+  check("Petty cash goes down by the bill total", Math.abs(pettyBefore - pettyAfter - 636) < 0.01);
+  await must("acc", "SELECT save_expense($1, $2, $3)", [eid, J({ txn_date: "2026-12-07", account_id: petty.id, expense_category_id: cat, project_id: proj.id, reference: "SHOP-77" }), J(items.slice(0, 2))]);
+  check("Editing replaces the items and total (₹400)", num((await one("acc", "SELECT amount FROM transactions WHERE id=$1", [eid])).amount) === 400
+    && (await must("acc", "SELECT 1 FROM expense_items WHERE transaction_id=$1", [eid])).length === 2);
+  check("An expense needs at least one item", !!(await as("acc", "SELECT save_expense(NULL, $1, '[]')", [J({ account_id: petty.id, expense_category_id: cat })])).error);
+  check("Supervisor cannot record expenses", !!(await as("sup", "SELECT save_expense(NULL, $1, $2)", [J({ account_id: petty.id, expense_category_id: cat }), J(items)])).error);
+  check("Supervisor cannot read expense items", (await must("sup", "SELECT 1 FROM expense_items")).length === 0);
+
+  // HSN: set on the material → PO line and bill line get it
+  await must("md", "UPDATE materials SET hsn='2523' WHERE name='Cement OPC 53'");
+  const po2 = await one("acc", "SELECT save_purchase_order(NULL, $1, $2) id", [J({ supplier_id: sup.id, project_id: proj.id, po_date: "2026-12-07" }), J([{ material_name: "Cement OPC 53", unit: "bag", qty: 10, rate: 380, gst_percent: 18 }])]);
+  check("PO line takes the material's HSN", (await one("acc", "SELECT hsn FROM po_items WHERE po_id=$1", [po2.id])).hsn === "2523");
+  const lines = await must("acc", "SELECT * FROM get_po_lines_for_receipt($1)", [po2.id]);
+  const g2 = await one("sup", "SELECT create_goods_receipt($1, NULL, NULL, '2026-12-07', 'CH-9', NULL, NULL, $2) id", [po2.id, J(lines.map(l => ({ po_item_id: l.po_item_id, qty: 10 })))]);
+  const b2 = await one("acc", "SELECT b.id, bi.hsn FROM bills b JOIN bill_items bi ON bi.bill_id=b.id JOIN goods_receipts g ON g.id=b.grn_id WHERE g.po_id=$1", [po2.id]);
+  check("Bill line from the GRN carries the HSN", b2.hsn === "2523");
+  await must("acc", "SELECT set_bill_vendor_ref($1, ' INV-2201 ')", [b2.id]);
+  check("Supplier bill no. can be set on a GRN bill", (await one("acc", "SELECT vendor_ref FROM bills WHERE id=$1", [b2.id])).vendor_ref === "INV-2201");
+  check("Supervisor cannot change the supplier bill no.", !!(await as("sup", "SELECT set_bill_vendor_ref($1, 'X')", [b2.id])).error);
+
+  // wage sheet with a site filter = that site's share
+  const d = "2026-12-21";
+  await must("sup", "SELECT save_attendance($1)", [J([{ employee_id: W[2], project_id: proj.id, work_date: d, day_value: 1 }, { employee_id: W[2], project_id: otherProj.id, work_date: d, day_value: 0.5 }])]);
+  const all = await one("acc", "SELECT total_days, earned, balance FROM get_wage_sheet('2026-12-20', NULL, NULL) WHERE employee_id=$1", [W[2]]);
+  const siteB = await one("acc", "SELECT total_days, earned, balance FROM get_wage_sheet('2026-12-20', $2, NULL) WHERE employee_id=$1", [W[2], otherProj.id]);
+  check("Wage sheet, all sites: 1.5 days", num(all.total_days) === 1.5);
+  check("Wage sheet filtered to Site B: only its 0.5 day and a third of the earnings", num(siteB.total_days) === 0.5 && Math.abs(num(siteB.earned) * 3 - num(all.earned)) < 0.02, J(siteB));
+  check("Balance stays the worker's full balance (paid as one person)", num(siteB.balance) === num(all.balance));
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) { console.log("\nFailures:\n - " + failures.join("\n - ")); }
 await pool.end();
