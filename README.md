@@ -58,6 +58,23 @@ Roles are enforced **inside the database** (row-level security and checks in eve
 
 ---
 
+## Sales (Zoho Books style) — added 08 Dec 2026
+
+Menu **Sales** (MD and Accountant only): Customers · Items · Quotes · Sales Orders · Invoices · Payments Received.
+
+- **Flow:** Quote → (Accept) → Sales order → Invoice → Payment received. A quote can also go straight to an invoice.
+  A sales order can be invoiced in parts; it closes by itself when everything is invoiced.
+- **GST:** the customer's GSTIN fills the *place of supply*. Same state as the company (from the company GSTIN, Tamil Nadu 33) → CGST + SGST; other state → IGST.
+  Each line has HSN/SAC, discount % and GST rate; the invoice prints *Total in words*, bank details and terms.
+- **Numbers:** INV-001, QT-001, SO-001 by default — prefix, next number and digits in Settings → Company. A number can also be typed (e.g. an old Zoho invoice number).
+- **Payments received** go into the cash book (bank / petty cash) as *Customer payment*. TDS deducted by the customer is recorded with the payment:
+  it settles the invoice but does not add to the bank balance. Anything not applied to an invoice stays as the customer's **credit** and can be applied later (*Apply credits*).
+- **Status:** invoices are Draft → Sent → Partially paid / Overdue / Paid, or Void. Drafts are not counted anywhere until sent.
+- **Where it shows:** Dashboard (Customers owe, Total receivables), project page (Invoices & quotes tab; *Received* = payments on the project's invoices + advances),
+  P&L (income = invoiced sales, without GST by default; or cash received), GST summary (output − input), and the reports
+  Sales by customer, Sales by item, Sales register (GSTR-1 style, with HSN summary), Payments received, Customer balances, Receivables ageing, Customer statement.
+- Every edit, void or delete by the Accountant on invoices, quotes, sales orders and payments alerts the MD, like the rest of the app.
+
 ## 2. Set up — step by step (first time)
 
 You need: a Supabase account, a Vercel account, Node 18+ on your PC, and this folder.
@@ -65,7 +82,7 @@ You need: a Supabase account, a Vercel account, Node 18+ on your PC, and this fo
 ### Step 1 — Create a new Supabase project
 supabase.com → **New project** → name `brickweld`, region **Mumbai (ap-south-1)**, set a strong DB password → Create.
 
-### Step 2 — Create the database (run the 10 migration files in order)
+### Step 2 — Create the database (run the 11 migration files in order)
 
 **Option A — SQL Editor (no tools needed):**
 Supabase → **SQL Editor** → New query. Paste and **Run** each file in this exact order:
@@ -81,6 +98,7 @@ supabase/migrations/0007_igst_categories_allowance.sql
 supabase/migrations/0008_two_sites_wage_batches.sql
 supabase/migrations/0009_expense_items_gst_detail.sql
 supabase/migrations/0010_indent_status.sql
+supabase/migrations/0011_sales.sql
 ```
 
 Each one should say *Success*.

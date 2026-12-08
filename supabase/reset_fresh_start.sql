@@ -2,7 +2,8 @@
 -- Brickweld — RESET TO A FRESH START  (run once, before go-live)
 --
 -- DELETES every entry: projects, attendance, wages, bills, payments, POs,
--- GRNs, work orders, workers, teams, clients, suppliers, contractors,
+-- GRNs, work orders, quotes, sales orders, invoices, payments received,
+-- sales items, workers, teams, customers, suppliers, contractors,
 -- machines, cash counts, audit log, alerts, and the document numbering.
 -- Bank & petty cash go back to opening balance ₹0 (set yours in Settings).
 -- Logins: keeps ONLY the emails you list below; every other login is removed.
@@ -11,6 +12,7 @@
 -- and the standard lists (expense categories, job types, materials,
 -- Head Office). It also brings back any of those that were deleted.
 --
+-- Run it AFTER migration 0011 (it clears the sales tables too).
 -- This cannot be undone. If you're unsure, take a backup first:
 -- Supabase → Database → Backups (or Project Settings → Database).
 -- =====================================================================
@@ -36,6 +38,7 @@ END $$;
 
 -- 2. Remove all entries and masters (document numbers restart at 0001).
 TRUNCATE TABLE
+  public.invoice_payments, public.sales_doc_items, public.sales_docs, public.sales_items,
   public.payment_allocations, public.bill_items, public.bills,
   public.grn_items, public.goods_receipts, public.po_items, public.purchase_orders,
   public.material_request_items, public.material_requests,
@@ -78,6 +81,9 @@ INSERT INTO public.projects (code, name, kind, status) VALUES ('HO', 'Head Offic
 
 INSERT INTO public.money_accounts (name, type, opening_balance) VALUES
   ('Main Bank Account', 'bank', 0), ('Petty Cash', 'petty_cash', 0);
+
+-- invoice / quote / sales order numbers start again at 001
+UPDATE public.company_settings SET inv_next = 1, qt_next = 1, so_next = 1 WHERE id = 1;
 
 SELECT set_config('app.system', 'off', true);
 

@@ -35,6 +35,7 @@ export function DashboardPage() {
             {Object.entries(P).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
           </Select>
           <button className="btn-secondary" onClick={() => openForm("receipt")}>Receive payment</button>
+          <button className="btn-secondary" onClick={() => openForm("salesdoc", { docType: "invoice" })}>+ Invoice</button>
           <button className="btn-primary" onClick={() => openForm("expense")}>+ Expense</button>
         </>} />
       <ErrorBox error={error} />
@@ -50,7 +51,7 @@ function MdDashboard({ d, periodLabel }: { d: Row; periodLabel: string }) {
     <div className="space-y-5 p-6">
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
         <Stat label="Cash available" value={inrCompact(d.cash.total)} icon={<Wallet className="h-4 w-4" />} sub={`Bank ${inrCompact(d.cash.bank)} · Petty ${inrCompact(d.cash.petty)}`} onClick={() => nav("/accounts")} />
-        <Stat label="To receive from clients" value={inrCompact(d.receivables.total)} tone="blue" icon={<Receipt className="h-4 w-4" />} sub={`Received ${inrCompact(d.receivables.received)} of ${inrCompact(d.receivables.contract)}`} onClick={() => nav("/accounts?tab=receivables")} />
+        <Stat label="Customers owe (invoices)" value={inrCompact(d.receivables.total)} tone="blue" icon={<Receipt className="h-4 w-4" />} sub={n(d.receivables.overdue) > 0 ? `Overdue ${inrCompact(d.receivables.overdue)}` : `Invoiced ${inrCompact(d.sales.invoiced)} · ${periodLabel}`} onClick={() => nav("/sales?tab=invoices")} />
         <Stat label="To pay (all pending)" value={inrCompact(payTotal)} tone="red" icon={<Banknote className="h-4 w-4" />} sub={`Overdue ${inrCompact(d.payables.overdue)}`} onClick={() => nav("/accounts?tab=payables")} />
         <Stat label={`Money in · ${periodLabel}`} value={inrCompact(d.period_totals.money_in)} tone="green" sub={`Out ${inrCompact(d.period_totals.money_out)}`} />
         <Stat label="Profit on running projects" value={inrCompact(d.company.profit)} tone={n(d.company.profit) >= 0 ? "green" : "red"} icon={<Building2 className="h-4 w-4" />}
@@ -63,6 +64,8 @@ function MdDashboard({ d, periodLabel }: { d: Row; periodLabel: string }) {
         </Section>
         <Section title="Cash flow — last 6 months" className="lg:col-span-2"><CashFlow data={d.cashflow} /></Section>
       </div>
+
+      <ReceivablesRow d={d} periodLabel={periodLabel} />
 
       <Section title="Projects at a glance" actions={<button className="text-xs font-medium text-brand-600 hover:underline" onClick={() => nav("/projects")}>All projects</button>}>
         {d.projects.length === 0 ? <Empty title="No running projects" hint="Create a project to start tracking its money." /> : (
@@ -144,7 +147,8 @@ function AccountantDashboard({ d, periodLabel }: { d: Row; periodLabel: string }
   const { openForm } = useForms();
   return (
     <div className="space-y-5 p-6">
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-6">
+        <Stat label="Customers owe" value={inrCompact(d.receivables.total)} tone="blue" sub={n(d.receivables.overdue) > 0 ? `Overdue ${inrCompact(d.receivables.overdue)}` : "On invoices"} onClick={() => nav("/sales?tab=invoices")} />
         <Stat label="Bank balance" value={inrCompact(d.cash.bank)} icon={<Landmark className="h-4 w-4" />} onClick={() => nav("/accounts")} />
         <Stat label="Petty cash" value={inrCompact(d.cash.petty)} icon={<Wallet className="h-4 w-4" />} tone={d.alerts.low_petty.length ? "amber" : undefined} onClick={() => nav("/accounts")} />
         <Stat label="Suppliers to pay" value={inrCompact(d.payables.supplier)} tone="red" onClick={() => nav("/accounts?tab=payables")} />
@@ -152,6 +156,8 @@ function AccountantDashboard({ d, periodLabel }: { d: Row; periodLabel: string }
         <Stat label="Wages due" value={inrCompact(d.labour.due)} tone="amber" sub={`${d.labour.workers_due} workers`} icon={<Users className="h-4 w-4" />} onClick={() => nav("/attendance?view=wages")} />
       </div>
       <div className="flex flex-wrap gap-2">
+        <button className="btn-secondary" onClick={() => openForm("salesdoc", { docType: "invoice" })}>New invoice</button>
+        <button className="btn-secondary" onClick={() => openForm("receipt")}>Customer payment</button>
         <button className="btn-secondary" onClick={() => openForm("payment", { partyType: "supplier" })}>Pay supplier</button>
         <button className="btn-secondary" onClick={() => openForm("payment", { partyType: "contractor" })}>Pay contractor</button>
         <button className="btn-secondary" onClick={() => nav("/attendance?view=wages")}>Pay wages</button>
@@ -191,8 +197,44 @@ function AccountantDashboard({ d, periodLabel }: { d: Row; periodLabel: string }
         <Section title={`Spending · ${periodLabel}`}><SpendBars data={d.spend_by_category} /></Section>
         <Section title="Accounts"><AccountList accounts={d.accounts} /></Section>
       </div>
+      <ReceivablesRow d={d} periodLabel={periodLabel} />
       <Section title="Cash flow — last 6 months"><CashFlow data={d.cashflow} /></Section>
       <Section title="Latest entries"><Recent rows={d.recent} /></Section>
+    </div>
+  );
+}
+
+/** Zoho-style "Total receivables" with current vs overdue, and who owes the most. */
+function ReceivablesRow({ d, periodLabel }: { d: Row; periodLabel: string }) {
+  const nav = useNavigate();
+  const r = d.receivables, total = Math.max(n(r.total), 0.01);
+  return (
+    <div className="grid gap-5 lg:grid-cols-3">
+      <Section title="Total receivables" className="lg:col-span-2" actions={<button className="text-xs font-medium text-brand-600 hover:underline" onClick={() => nav("/sales?tab=invoices")}>Invoices</button>}>
+        <div className="space-y-3 p-4">
+          <div className="text-sm text-ink-500">Total unpaid invoices <b className="ml-1 text-lg text-ink-900">{inr(r.total)}</b></div>
+          <div className="flex h-2.5 overflow-hidden rounded-full bg-slate-100">
+            <div className="bg-brand-500" style={{ width: `${(n(r.current) / total) * 100}%` }} />
+            <div className="bg-red-500" style={{ width: `${(n(r.overdue) / total) * 100}%` }} />
+          </div>
+          <div className="grid grid-cols-2 gap-4 text-sm md:grid-cols-4">
+            <div><div className="text-xs font-medium uppercase tracking-wide text-brand-600">Current</div><div className="font-semibold tabular-nums">{inr(r.current)}</div></div>
+            <div><div className="text-xs font-medium uppercase tracking-wide text-red-600">Overdue</div><div className="font-semibold tabular-nums">{inr(r.overdue)}</div></div>
+            <div><div className="text-xs font-medium uppercase tracking-wide text-ink-500">Invoiced · {periodLabel}</div><div className="font-semibold tabular-nums">{inr(d.sales.invoiced)}</div><div className="text-xs text-ink-500">{d.sales.count} invoice(s), GST {inrCompact(d.sales.gst)}</div></div>
+            <div><div className="text-xs font-medium uppercase tracking-wide text-emerald-700">Received · {periodLabel}</div><div className="font-semibold tabular-nums">{inr(d.period_totals.client_receipts)}</div>{n(r.unused_credits) > 0 && <div className="text-xs text-ink-500">Unused credits {inrCompact(r.unused_credits)}</div>}</div>
+          </div>
+        </div>
+      </Section>
+      <Section title="Customers who owe" actions={<button className="text-xs font-medium text-brand-600 hover:underline" onClick={() => nav("/sales?tab=customers")}>Customers</button>}>
+        {d.top_receivables.length === 0 ? <div className="px-4 py-6 text-sm text-ink-500">No unpaid invoices.</div> : (
+          <div className="divide-y divide-slate-100">{d.top_receivables.map((c: Row) => (
+            <button key={c.id} onClick={() => nav(`/sales?tab=customers&id=${c.id}`)} className="flex w-full items-center justify-between px-4 py-2.5 text-left text-sm hover:bg-slate-50">
+              <div><div className="font-medium">{c.name}</div>{n(c.overdue) > 0 && <div className="text-xs text-red-600">overdue {inrCompact(c.overdue)}</div>}</div>
+              <div className="font-semibold tabular-nums">{inr(c.receivables)}</div>
+            </button>))}
+          </div>
+        )}
+      </Section>
     </div>
   );
 }
@@ -204,6 +246,8 @@ function Alerts({ d }: { d: Row }) {
     a.grn_unbilled > 0 && { icon: <PackageCheck className="h-4 w-4" />, text: `${a.grn_unbilled} goods receipt(s) waiting for a bill`, to: "/materials?tab=grn" },
     a.pending_indents > 0 && { icon: <ClipboardList className="h-4 w-4" />, text: `${a.pending_indents} material indent(s) to approve`, to: "/materials?tab=indents" },
     a.overdue_bills > 0 && { icon: <AlertTriangle className="h-4 w-4 text-red-500" />, text: `${a.overdue_bills} bill(s) overdue`, to: "/accounts?tab=bills" },
+    a.overdue_invoices > 0 && { icon: <AlertTriangle className="h-4 w-4 text-red-500" />, text: `${a.overdue_invoices} customer invoice(s) overdue`, to: "/sales?tab=invoices" },
+    a.draft_invoices > 0 && { icon: <Receipt className="h-4 w-4" />, text: `${a.draft_invoices} draft invoice(s) not sent yet`, to: "/sales?tab=invoices" },
     ...a.low_petty.map((p: Row) => ({ icon: <Wallet className="h-4 w-4 text-amber-500" />, text: `${p.name} is low: ${inr(p.balance)}`, to: "/accounts" })),
     a.cash_mismatch > 0 && { icon: <AlertTriangle className="h-4 w-4 text-amber-500" />, text: `${a.cash_mismatch} cash count(s) didn't match the book (30 days)`, to: "/accounts?tab=cash" },
     a.unread_notifications > 0 && { icon: <Bell className="h-4 w-4 text-brand-500" />, text: `${a.unread_notifications} unread change notification(s)`, to: "/audit" },

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
+import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
-  LayoutDashboard, Building2, CalendarCheck, Wallet, Package, HardHat, Database, BarChart3, History, Settings,
+  LayoutDashboard, ShoppingCart, Building2, CalendarCheck, Wallet, Package, HardHat, Database, BarChart3, History, Settings,
   Plus, Bell, Search, LogOut, ChevronsLeft, ChevronsRight, CircleUser, Check, Menu, X,
 } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -13,8 +13,11 @@ import { fmtDateTime } from "@/lib/format";
 import { useForms, type FormKind } from "./FormHost";
 import { cx } from "./ui";
 
-const NAV: Record<NavKey, { label: string; to: string; icon: ReactNode }> = {
+const NAV: Record<NavKey, { label: string; to: string; icon: ReactNode; sub?: { label: string; tab: string }[] }> = {
   dashboard: { label: "Dashboard", to: "/dashboard", icon: <LayoutDashboard className="h-[18px] w-[18px]" /> },
+  sales: { label: "Sales", to: "/sales", icon: <ShoppingCart className="h-[18px] w-[18px]" />, sub: [
+    { label: "Customers", tab: "customers" }, { label: "Items", tab: "items" }, { label: "Quotes", tab: "quotes" }, { label: "Sales Orders", tab: "orders" },
+    { label: "Invoices", tab: "invoices" }, { label: "Payments Received", tab: "payments" }] },
   projects: { label: "Projects", to: "/projects", icon: <Building2 className="h-[18px] w-[18px]" /> },
   attendance: { label: "Attendance", to: "/attendance", icon: <CalendarCheck className="h-[18px] w-[18px]" /> },
   accounts: { label: "Accounts & Cash", to: "/accounts", icon: <Wallet className="h-[18px] w-[18px]" /> },
@@ -34,14 +37,28 @@ export function Layout() {
   useEffect(() => { try { localStorage.setItem("bw.nav", collapsed ? "1" : "0"); } catch { /* ignore */ } }, [collapsed]);
   useEffect(() => setMobileOpen(false), [loc.pathname, loc.search]);
   const items = role ? NAV_BY_ROLE[role] : [];
+  const salesTab = loc.pathname === "/sales" ? (new URLSearchParams(loc.search).get("tab") || "invoices") : null;
+  const [salesOpen, setSalesOpen] = useState(() => loc.pathname === "/sales");
+  useEffect(() => { if (loc.pathname === "/sales") setSalesOpen(true); }, [loc.pathname]);
   const navList = (small: boolean) => (
     <nav className="flex-1 space-y-0.5 overflow-y-auto px-2.5 py-3">
       {items.map(k => (
-        <NavLink key={k} to={NAV[k].to} title={NAV[k].label}
-          className={({ isActive }) => cx("flex items-center gap-3 rounded-md px-3 py-2 text-[14px] font-medium transition",
-            isActive ? "bg-brand-500 text-white shadow-sm" : "text-ink-700 hover:bg-slate-200/70", small && "justify-center px-0")}>
-          {NAV[k].icon}{!small && <span className="truncate">{NAV[k].label}</span>}
-        </NavLink>
+        <div key={k}>
+          <NavLink to={NAV[k].to} title={NAV[k].label} onClick={() => NAV[k].sub && setSalesOpen(true)}
+            className={({ isActive }) => cx("flex items-center gap-3 rounded-md px-3 py-2 text-[14px] font-medium transition",
+              isActive && !(NAV[k].sub && !small && salesOpen) ? "bg-brand-500 text-white shadow-sm" : isActive ? "bg-slate-200/80 text-ink-900" : "text-ink-700 hover:bg-slate-200/70", small && "justify-center px-0")}>
+            {NAV[k].icon}{!small && <span className="flex-1 truncate">{NAV[k].label}</span>}
+            {!small && NAV[k].sub && <span role="button" aria-label="Show sales menu" className="text-ink-400" onClick={e => { e.preventDefault(); e.stopPropagation(); setSalesOpen(o => !o); }}>{salesOpen ? "▾" : "▸"}</span>}
+          </NavLink>
+          {!small && NAV[k].sub && salesOpen && (
+            <div className="mb-1 mt-0.5 space-y-0.5">
+              {NAV[k].sub!.map(si => (
+                <Link key={si.tab} to={`${NAV[k].to}?tab=${si.tab}`}
+                  className={cx("block rounded-md py-1.5 pl-[42px] pr-3 text-[13.5px] transition", salesTab === si.tab ? "bg-brand-500 font-medium text-white shadow-sm" : "text-ink-600 hover:bg-slate-200/70")}>{si.label}</Link>
+              ))}
+            </div>
+          )}
+        </div>
       ))}
     </nav>
   );
@@ -125,7 +142,8 @@ function GlobalSearch() {
   const go = (r: Row) => {
     setOpen(false); setQ("");
     const to: Record<string, string> = {
-      project: `/projects/${r.id}`, employee: `/masters?tab=workers&id=${r.id}`, client: `/masters?tab=clients&id=${r.id}`,
+      project: `/projects/${r.id}`, employee: `/masters?tab=workers&id=${r.id}`, client: `/sales?tab=customers&id=${r.id}`,
+      invoice: `/sales?tab=invoices&id=${r.id}`, quote: `/sales?tab=quotes&id=${r.id}`, sales_order: `/sales?tab=orders&id=${r.id}`,
       supplier: `/accounts?tab=payables&party=${r.id}`, contractor: `/contractors?tab=balances&party=${r.id}`, indent: `/materials?tab=indents&id=${r.id}`,
       grn: `/materials?tab=grn&id=${r.id}`, po: `/materials?tab=po&id=${r.id}`, bill: `/accounts?tab=bills&id=${r.id}`,
       work_order: `/contractors?tab=wo&id=${r.id}`, transaction: `/accounts?tab=transactions&id=${r.id}`,
@@ -163,9 +181,14 @@ function QuickCreate() {
   }, []);
   const fin = can.money(role);
   const groups: { title: string; items: { label: string; kind: FormKind; props?: Row }[] }[] = fin ? [
+    { title: "Sales", items: [
+      { label: "Invoice", kind: "salesdoc", props: { docType: "invoice" } }, { label: "Customer payment", kind: "receipt" },
+      { label: "Quote", kind: "salesdoc", props: { docType: "quote" } }, { label: "Sales order", kind: "salesdoc", props: { docType: "sales_order" } },
+      { label: "Customer", kind: "party", props: { type: "client" } }, { label: "Item", kind: "salesitem" },
+    ] },
     { title: "Money", items: [
       { label: "Expense", kind: "expense" }, { label: "Pay supplier", kind: "payment", props: { partyType: "supplier" } },
-      { label: "Pay contractor", kind: "payment", props: { partyType: "contractor" } }, { label: "Receive from client", kind: "receipt" },
+      { label: "Pay contractor", kind: "payment", props: { partyType: "contractor" } },
       { label: "Wage / advance", kind: "wagepay" }, { label: "Transfer", kind: "transfer" }, { label: "MD investment / drawing", kind: "capital" },
     ] },
     { title: "Purchases & work", items: [
@@ -175,14 +198,14 @@ function QuickCreate() {
     ] },
     { title: "Masters", items: [
       { label: "Project", kind: "project" }, { label: "Worker", kind: "employee" }, { label: "Supplier", kind: "party", props: { type: "supplier" } },
-      { label: "Contractor", kind: "party", props: { type: "contractor" } }, { label: "Client", kind: "party", props: { type: "client" } },
+      { label: "Contractor", kind: "party", props: { type: "contractor" } }
     ] },
   ] : [{ title: "Site", items: [{ label: "Material indent", kind: "indent" }, { label: "Goods receipt", kind: "grn" }] }];
   return (
     <div ref={ref} className="relative">
       <button onClick={() => setOpen(!open)} className="grid h-8 w-8 place-items-center rounded-md bg-brand-500 hover:bg-brand-600" aria-label="Quick create" title="Quick create"><Plus className="h-5 w-5" /></button>
       {open && (
-        <div className={cx("absolute right-0 top-full z-50 mt-2 grid gap-4 rounded-lg border border-slate-200 bg-white p-4 text-ink-800 shadow-xl", fin ? "w-[620px] grid-cols-3" : "w-56 grid-cols-1")}>
+        <div className={cx("absolute right-0 top-full z-50 mt-2 grid gap-4 rounded-lg border border-slate-200 bg-white p-4 text-ink-800 shadow-xl", fin ? "w-[min(820px,95vw)] grid-cols-2 md:grid-cols-4" : "w-56 grid-cols-1")}>
           {groups.map(g => (
             <div key={g.title}>
               <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-ink-400">{g.title}</div>

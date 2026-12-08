@@ -1,11 +1,11 @@
 import type { Role } from "./auth";
 
-export type NavKey = "dashboard" | "projects" | "attendance" | "accounts" | "materials" | "contractors" | "masters" | "reports" | "audit" | "settings";
+export type NavKey = "dashboard" | "sales" | "projects" | "attendance" | "accounts" | "materials" | "contractors" | "masters" | "reports" | "audit" | "settings";
 
 /** Which menu items each role sees, in order. Accountant = everything MD has, with their own dashboard. */
 export const NAV_BY_ROLE: Record<Role, NavKey[]> = {
-  md: ["dashboard", "projects", "attendance", "accounts", "materials", "contractors", "masters", "reports", "audit", "settings"],
-  accountant: ["dashboard", "projects", "attendance", "accounts", "materials", "contractors", "masters", "reports", "audit", "settings"],
+  md: ["dashboard", "sales", "projects", "attendance", "accounts", "materials", "contractors", "masters", "reports", "audit", "settings"],
+  accountant: ["dashboard", "sales", "projects", "attendance", "accounts", "materials", "contractors", "masters", "reports", "audit", "settings"],
   supervisor: ["attendance", "projects", "materials", "reports"],
 };
 

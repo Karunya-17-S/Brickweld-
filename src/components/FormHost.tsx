@@ -1,9 +1,11 @@
 import { createContext, useCallback, useContext, useState, type ReactNode } from "react";
-import { ExpenseForm, ReceiptForm, PaymentForm, TransferForm, CapitalForm, WagePayForm, ApplyCreditForm } from "./forms/money";
+import { ExpenseForm, PaymentForm, TransferForm, CapitalForm, WagePayForm, ApplyCreditForm } from "./forms/money";
 import { IndentForm, POForm, GRNForm, BillForm, WOForm, VariationForm, BillGrnForm } from "./forms/docs";
 import { ProjectForm, PartyForm, EmployeeForm, TeamForm, AccountForm, SimpleForm } from "./forms/masters";
+import { SalesDocForm, CustomerPaymentForm, InvoiceCreditForm, SalesItemForm } from "./forms/sales";
 
 export type FormKind = "expense" | "receipt" | "payment" | "transfer" | "capital" | "wagepay" | "applycredit"
+  | "salesdoc" | "invcredit" | "salesitem"
   | "indent" | "po" | "grn" | "bill" | "billgrn" | "wo" | "variation" | "project" | "party" | "employee" | "team" | "account" | "simple";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -20,7 +22,10 @@ export function FormHost({ children }: { children: ReactNode }) {
     <Ctx.Provider value={{ openForm }}>
       {children}
       <ExpenseForm open={k === "expense"} {...common} {...p} />
-      <ReceiptForm open={k === "receipt"} {...common} {...p} />
+      <CustomerPaymentForm open={k === "receipt"} {...common} {...p} />
+      <SalesDocForm open={k === "salesdoc"} {...common} {...p} />
+      <InvoiceCreditForm open={k === "invcredit"} {...common} invoice={p.invoice ?? null} txn={p.txn ?? null} />
+      <SalesItemForm open={k === "salesitem"} {...common} initial={p.initial ?? null} />
       <PaymentForm open={k === "payment"} {...common} {...p} />
       <TransferForm open={k === "transfer"} {...common} />
       <CapitalForm open={k === "capital"} {...common} {...p} />

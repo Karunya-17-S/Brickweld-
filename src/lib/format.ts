@@ -42,7 +42,7 @@ export const dayName = (iso: string) => parseISO(iso).toLocaleDateString("en-IN"
 export const dayNum = (iso: string) => parseISO(iso).getDate();
 
 export const CATEGORY_LABEL: Record<string, string> = {
-  client_receipt: "Client receipt", md_investment: "MD investment", other_income: "Other income", transfer_in: "Transfer in",
+  client_receipt: "Customer payment", md_investment: "MD investment", other_income: "Other income", transfer_in: "Transfer in",
   supplier_payment: "Supplier payment", contractor_payment: "Contractor payment", wage_payment: "Wage payment",
   labour_advance: "Labour advance", expense: "Expense", md_drawing: "MD drawing", transfer_out: "Transfer out",
 };

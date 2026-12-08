@@ -10,18 +10,19 @@ PW = "Test@12345"
 
 FIN_ROUTES = (
     ["/dashboard", "/projects"]
+    + [f"/sales?tab={t}" for t in ["customers", "items", "quotes", "orders", "invoices", "payments"]]
     + ["/attendance?view=sheet", "/attendance?view=wages", "/attendance?view=month"]
     + [f"/accounts?tab={t}" for t in ["overview", "transactions", "payables", "bills", "receivables", "expenses", "capital", "cash"]]
     + [f"/materials?tab={t}" for t in ["indents", "po", "grn", "stock"]]
     + [f"/contractors?tab={t}" for t in ["wo", "bills", "payments", "balances"]]
     + [f"/masters?tab={t}" for t in ["workers", "teams", "clients", "suppliers", "contractors", "materials", "machines", "jobs", "categories"]]
-    + [f"/reports?r={r}" for r in ["pnl", "receivables", "daybook", "account", "expenses", "payables", "party", "purchases", "contractor", "wages", "attendance", "materials"]]
+    + [f"/reports?r={r}" for r in ["pnl", "gst", "sales_customer", "sales_item", "sales_register", "payments_rcvd", "cust_balances", "ar_ageing", "cust_statement", "receivables", "daybook", "account", "expenses", "payables", "party", "purchases", "contractor", "wages", "attendance", "materials"]]
     + [f"/audit?tab={t}" for t in ["log", "alerts", "deleted"]]
     + [f"/settings?tab={t}" for t in ["users", "company", "accounts", "me"]]
 )
 SUP_ROUTES = ["/attendance?view=sheet", "/attendance?view=month", "/projects", "/materials?tab=indents", "/materials?tab=grn", "/materials?tab=stock",
               "/reports?r=attendance", "/reports?r=materials"]
-SUP_FORBIDDEN = ["/dashboard", "/accounts", "/contractors", "/masters", "/audit", "/settings", "/reports?r=pnl"]
+SUP_FORBIDDEN = ["/sales?tab=invoices", "/dashboard", "/accounts", "/contractors", "/masters", "/audit", "/settings", "/reports?r=pnl"]
 
 results = {}
 

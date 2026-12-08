@@ -323,8 +323,9 @@ with sync_playwright() as p:
     acc.goto(BASE + "/reports?r=gst"); acc.wait_for_load_state("networkidle")
     pick(acc.locator("label", has_text="Period").locator("select"), "All time"); acc.locator("th", has_text="Total GST").first.wait_for(timeout=10000)
     gst_db = float(sql("SELECT coalesce(sum(bi.tax),0) FROM bill_items bi JOIN bills b ON b.id=bi.bill_id WHERE b.deleted_at IS NULL AND NOT b.is_void") ) + float(sql("SELECT coalesce(sum(ei.tax),0) FROM expense_items ei JOIN transactions t ON t.id=ei.transaction_id WHERE t.deleted_at IS NULL AND NOT t.is_void"))
-    foot = acc.locator("tfoot tr").first.inner_text().replace(",", "")
-    check("GST summary total = all GST on bills + expenses", f"{gst_db:.2f}" in foot, f"db={gst_db} foot={foot}")
+    row = acc.locator("tr", has_text="Less: input GST credit").first.inner_text().replace(",", "")
+    ui_in = sum(float(x) for x in re.findall(r"₹([\d.]+)", row))
+    check("GST summary input credit = all GST on bills + expenses", abs(ui_in - gst_db) < 0.05, f"db={gst_db} ui={ui_in} row={row}")
     check("GST summary has the By source table incl. expenses", acc.get_by_text("Expenses (shop bills)").count() == 1)
     acc.screenshot(path=f"{OUT}/flow_gst.png", full_page=True)
 

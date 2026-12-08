@@ -11,6 +11,7 @@ import { DataTable } from "@/components/DataTable";
 import { useAccounts } from "@/components/pickers";
 import { useForms } from "@/components/FormHost";
 import { toast } from "@/components/toast";
+import { STATES } from "@/lib/sales";
 
 type Tab = "users" | "company" | "accounts" | "me";
 
@@ -23,7 +24,7 @@ export function SettingsPage() {
     <div>
       <PageHeader title="Settings">
         <Tabs value={tab} onChange={t => setSp({ tab: t })} tabs={[
-          { key: "users", label: "Users & roles" }, { key: "company", label: "Company & wage rules" },
+          { key: "users", label: "Users & roles" }, { key: "company", label: "Company, invoices & wage rules" },
           { key: "accounts", label: "Bank & cash accounts" }, { key: "me", label: "My account" },
         ]} />
       </PageHeader>
@@ -135,7 +136,18 @@ function Company() {
     company_name: f.company_name, address: f.address || null, gstin: f.gstin || null, phone: f.phone || null, email: f.email || null,
     week_start: n(f.week_start), full_day_hours: n(f.full_day_hours), ot_day_hours: n(f.ot_day_hours), half_day_hours: n(f.half_day_hours),
     monthly_divisor: n(f.monthly_divisor), low_petty_cash_alert: n(f.low_petty_cash_alert),
+    state_code: (/^\d\d/.test(f.gstin ?? "") ? String(f.gstin).slice(0, 2) : f.state_code) || "33", pan: f.pan || null, website: f.website || null, logo_data: f.logo_data || null,
+    bank_account_name: f.bank_account_name || null, bank_name: f.bank_name || null, bank_account_no: f.bank_account_no || null, bank_ifsc: f.bank_ifsc || null,
+    bank_branch: f.bank_branch || null, upi_id: f.upi_id || null, invoice_terms: f.invoice_terms || null, invoice_notes: f.invoice_notes || null, quote_terms: f.quote_terms || null,
+    inv_prefix: f.inv_prefix ?? "", inv_next: Math.max(1, n(f.inv_next)), qt_prefix: f.qt_prefix ?? "", qt_next: Math.max(1, n(f.qt_next)),
+    so_prefix: f.so_prefix ?? "", so_next: Math.max(1, n(f.so_next)), doc_digits: Math.min(8, Math.max(1, n(f.doc_digits) || 3)),
   }), "Settings saved");
+  const pickLogo = (file?: File) => {
+    if (!file) return;
+    if (file.size > 400_000) { toast.error("Logo is too big — use an image under 400 KB (PNG or JPG)."); return; }
+    const r = new FileReader(); r.onload = () => setF(x => ({ ...x, logo_data: String(r.result) })); r.readAsDataURL(file);
+  };
+  const pad = (p: string, v: unknown) => `${p ?? ""}${String(Math.max(1, n(v))).padStart(Math.min(8, Math.max(1, n(f.doc_digits) || 3)), "0")}`;
   if (!s.data) return null;
   const days = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
   return (
@@ -148,7 +160,46 @@ function Company() {
             <Field label="GSTIN"><Input disabled={!fin} value={f.gstin ?? ""} onChange={e => setF({ ...f, gstin: e.target.value.toUpperCase() })} /></Field>
             <Field label="Phone"><Input disabled={!fin} value={f.phone ?? ""} onChange={e => setF({ ...f, phone: e.target.value })} /></Field>
           </div>
-          <Field label="Email"><Input disabled={!fin} value={f.email ?? ""} onChange={e => setF({ ...f, email: e.target.value })} /></Field>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Email"><Input disabled={!fin} value={f.email ?? ""} onChange={e => setF({ ...f, email: e.target.value })} /></Field>
+            <Field label="Website"><Input disabled={!fin} value={f.website ?? ""} onChange={e => setF({ ...f, website: e.target.value })} /></Field>
+            <Field label="PAN"><Input disabled={!fin} value={f.pan ?? ""} maxLength={10} onChange={e => setF({ ...f, pan: e.target.value.toUpperCase() })} /></Field>
+            <Field label="State (GST)" hint="Taken from the GSTIN when it is filled"><Select disabled={!fin || /^\d\d/.test(f.gstin ?? "")} value={/^\d\d/.test(f.gstin ?? "") ? String(f.gstin).slice(0, 2) : (f.state_code ?? "33")} onChange={e => setF({ ...f, state_code: e.target.value })}>
+              {STATES.map(([c, nm]) => <option key={c} value={c}>[{c}] {nm}</option>)}</Select></Field>
+          </div>
+          <Field label="Logo (printed on quotes, invoices, receipts)">
+            <div className="flex items-center gap-3">
+              {f.logo_data ? <img src={f.logo_data} alt="Logo" className="h-14 max-w-[140px] rounded border border-slate-200 object-contain p-1" /> : <div className="grid h-14 w-24 place-items-center rounded border border-dashed border-slate-300 text-xs text-ink-400">No logo</div>}
+              {fin && <><input type="file" accept="image/png,image/jpeg,image/webp" className="text-sm" onChange={e => pickLogo(e.target.files?.[0])} />
+                {f.logo_data && <button type="button" className="text-xs text-red-600 hover:underline" onClick={() => setF({ ...f, logo_data: null })}>Remove</button>}</>}
+            </div>
+          </Field>
+        </div>
+      </Section>
+      <Section title="Invoices & quotes">
+        <div className="space-y-3 p-4">
+          <div className="grid grid-cols-[1fr_1fr_1.2fr] items-end gap-2 text-sm">
+            <span className="label">Document</span><span className="label">Prefix</span><span className="label">Next number</span>
+            {([["Invoice", "inv_prefix", "inv_next"], ["Quote", "qt_prefix", "qt_next"], ["Sales order", "so_prefix", "so_next"]] as const).map(([l, pk, nk]) => <div key={l} className="contents">
+              <span className="pb-2">{l}</span>
+              <Input disabled={!fin} value={f[pk] ?? ""} onChange={e => setF({ ...f, [pk]: e.target.value })} />
+              <div className="flex items-center gap-2"><Input disabled={!fin} type="number" min="1" className="w-24" value={f[nk] ?? 1} onChange={e => setF({ ...f, [nk]: e.target.value })} /><span className="text-xs text-ink-500">→ {pad(f[pk], f[nk])}</span></div>
+            </div>)}
+          </div>
+          <Field label="Digits in the number" hint="3 → INV-001, 5 → INV-00001"><Input disabled={!fin} type="number" min="1" max="8" className="w-24" value={f.doc_digits ?? 3} onChange={e => setF({ ...f, doc_digits: e.target.value })} /></Field>
+          <Field label="Default customer notes"><Input disabled={!fin} value={f.invoice_notes ?? ""} onChange={e => setF({ ...f, invoice_notes: e.target.value })} /></Field>
+          <Field label="Default invoice terms & conditions"><Textarea disabled={!fin} rows={3} value={f.invoice_terms ?? ""} onChange={e => setF({ ...f, invoice_terms: e.target.value })} /></Field>
+          <Field label="Default quote terms & conditions"><Textarea disabled={!fin} rows={3} value={f.quote_terms ?? ""} onChange={e => setF({ ...f, quote_terms: e.target.value })} /></Field>
+        </div>
+      </Section>
+      <Section title="Bank details (printed on invoices)">
+        <div className="grid grid-cols-2 gap-3 p-4">
+          <Field label="Account name"><Input disabled={!fin} value={f.bank_account_name ?? ""} onChange={e => setF({ ...f, bank_account_name: e.target.value })} /></Field>
+          <Field label="Bank"><Input disabled={!fin} value={f.bank_name ?? ""} onChange={e => setF({ ...f, bank_name: e.target.value })} /></Field>
+          <Field label="Account number"><Input disabled={!fin} value={f.bank_account_no ?? ""} onChange={e => setF({ ...f, bank_account_no: e.target.value })} /></Field>
+          <Field label="IFSC"><Input disabled={!fin} value={f.bank_ifsc ?? ""} onChange={e => setF({ ...f, bank_ifsc: e.target.value.toUpperCase() })} /></Field>
+          <Field label="Branch"><Input disabled={!fin} value={f.bank_branch ?? ""} onChange={e => setF({ ...f, bank_branch: e.target.value })} /></Field>
+          <Field label="UPI ID"><Input disabled={!fin} value={f.upi_id ?? ""} onChange={e => setF({ ...f, upi_id: e.target.value })} /></Field>
         </div>
       </Section>
       <Section title="Attendance & wage rules">

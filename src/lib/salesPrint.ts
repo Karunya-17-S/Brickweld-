@@ -1,0 +1,159 @@
+// Printable / PDF layout for quotes, sales orders and invoices (Zoho Books "Standard" style)
+// and for payment receipts. Used both for the on-screen preview (iframe) and Print / PDF.
+import { fmtDate, inr, n, qty } from "./format";
+import type { Row } from "./data";
+import { amountInWords, DOC_PRINT_TITLE, lineAmount, lineTax, r2, stateLabel, STATUS_LABEL, taxByRate, termsLabel, type DocType } from "./sales";
+
+const esc = (s: unknown) => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
+const br = (s: unknown) => esc(s).replace(/\n/g, "<br>");
+const num2 = (v: unknown) => new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n(v));
+const fmtR = (v: number) => String(Math.round(v * 100) / 100);
+
+const CSS = `
+  *{box-sizing:border-box} body{font-family:"Times New Roman",Times,serif;color:#000;margin:0;padding:24px;font-size:12px;background:#fff}
+  .page{max-width:820px;margin:0 auto;border:1px solid #000;position:relative}
+  table{width:100%;border-collapse:collapse} td,th{vertical-align:top}
+  .hdr td{padding:10px 12px}.logo img{max-width:170px;max-height:110px}
+  .co b{font-size:17px}.co{line-height:1.45}
+  .title{font-size:26px;text-align:right;vertical-align:bottom !important;letter-spacing:.5px;white-space:nowrap}
+  .grid{border-top:1px solid #000}.grid td{padding:3px 12px;width:25%}.grid .lbl{color:#000}
+  .half{width:50%;border-right:1px solid #000}.half:last-child{border-right:0}
+  .band{background:#f0f0f0;border-top:1px solid #000;border-bottom:1px solid #000;font-weight:bold;padding:4px 12px}
+  .addr td{padding:6px 12px;line-height:1.45}.addr .nm{color:#1f5fbf;font-weight:bold}
+  .items th{border-top:1px solid #000;border-bottom:1px solid #000;border-right:1px solid #000;background:#f0f0f0;padding:5px 6px;font-size:11.5px}
+  .items td{border-right:1px solid #000;border-bottom:1px solid #ccc;padding:6px}
+  .items th:last-child,.items td:last-child{border-right:0}
+  .r{text-align:right}.c{text-align:center}.desc{color:#333;font-size:11px;margin-top:2px;white-space:pre-wrap}
+  .foot{border-top:1px solid #000}.foot>tbody>tr>td{padding:0}
+  .left{width:55%;border-right:1px solid #000;padding:8px 12px !important;line-height:1.5}
+  .tot td{padding:4px 12px}.tot .big td{font-weight:bold;border-top:1px solid #000}
+  .sign{border-top:1px solid #000;height:90px;text-align:center;vertical-align:bottom !important;padding:8px !important}
+  .muted{color:#444}.small{font-size:11px}
+  .ribbon{position:absolute;left:-6px;top:22px;transform:rotate(-45deg);transform-origin:left top;background:#6b8e9b;color:#fff;padding:4px 40px;font:12px Arial,sans-serif}
+  .ribbon.paid{background:#2f9e6b}.ribbon.overdue{background:#d9534f}.ribbon.void{background:#777}
+  @media print{body{padding:0}.page{border:1px solid #000}.ribbon{display:none}}
+`;
+
+export interface PrintCtx { doc: Row; items: Row[]; company: Row; customer?: Row | null; preview?: boolean }
+
+function companyBlock(c: Row) {
+  return `<td class="logo" style="width:190px">${c.logo_data ? `<img src="${esc(c.logo_data)}" alt="">` : ""}</td>
+    <td class="co"><b>${esc((c.company_name ?? "").toUpperCase())}</b><br>${br(c.address)}${c.gstin ? `<br>GSTIN ${esc(c.gstin)}` : ""}${c.phone ? `<br>${esc(c.phone)}` : ""}${c.email ? `<br>${esc(c.email)}` : ""}${c.website ? `<br>${esc(c.website)}` : ""}</td>`;
+}
+
+export function salesDocHtml({ doc, items, company, customer, preview }: PrintCtx) {
+  const t = doc.doc_type as DocType;
+  const inter = doc.gst_type === "inter";
+  const anyDisc = items.some(i => n(i.discount_percent) > 0);
+  const anyTax = items.some(i => n(i.gst_percent) > 0);
+  const taxCols = !anyTax ? "" : inter ? `<th class="c" colspan="2">IGST</th>` : `<th class="c" colspan="2">CGST</th><th class="c" colspan="2">SGST</th>`;
+  const taxSub = !anyTax ? "" : inter ? `<th class="c">%</th><th class="r">Amt</th>` : `<th class="c">%</th><th class="r">Amt</th><th class="c">%</th><th class="r">Amt</th>`;
+  const rows = items.map((i, k) => {
+    const amt = lineAmount(i), tax = lineTax(i), g = n(i.gst_percent);
+    const tcells = !anyTax ? "" : inter ? `<td class="c">${fmtR(g)}%</td><td class="r">${num2(tax)}</td>`
+      : `<td class="c">${fmtR(g / 2)}%</td><td class="r">${num2(r2(tax / 2))}</td><td class="c">${fmtR(g / 2)}%</td><td class="r">${num2(r2(tax - r2(tax / 2)))}</td>`;
+    return `<tr><td class="c">${k + 1}</td><td><b>${esc(i.name)}</b>${i.description ? `<div class="desc">${esc(i.description)}</div>` : ""}</td>
+      <td class="c">${esc(i.hsn ?? "")}</td><td class="r">${qty(i.qty)}${i.unit ? `<div class="small muted">${esc(i.unit)}</div>` : ""}</td><td class="r">${num2(i.rate)}</td>
+      ${anyDisc ? `<td class="r">${n(i.discount_percent) ? fmtR(n(i.discount_percent)) + "%" : ""}</td>` : ""}${tcells}<td class="r">${num2(amt)}</td></tr>`;
+  }).join("");
+  const taxes = taxByRate(items, doc.gst_type).map(x => `<tr><td class="r">${esc(x.label)}</td><td class="r">${num2(x.amount)}</td></tr>`).join("");
+  const isInv = t === "invoice";
+  const paid = n(doc.paid);
+  const info: [string, string][] = t === "invoice"
+    ? [["Invoice No", doc.doc_no], ["Invoice Date", fmtDate(doc.doc_date)], ["Terms", termsLabel(doc.payment_terms)], ["Due Date", fmtDate(doc.due_date)]]
+    : t === "quote" ? [["Quote No", doc.doc_no], ["Quote Date", fmtDate(doc.doc_date)], ...(doc.expiry_date ? [["Expiry Date", fmtDate(doc.expiry_date)] as [string, string]] : [])]
+    : [["Sales Order No", doc.doc_no], ["Order Date", fmtDate(doc.doc_date)], ...(doc.expected_date ? [["Expected Date", fmtDate(doc.expected_date)] as [string, string]] : [])];
+  if (doc.reference_no) info.push([t === "invoice" ? "Order / Ref No" : "Reference#", doc.reference_no]);
+  if (doc.sales_order_no && t === "invoice" && !doc.reference_no) info.push(["Sales Order", doc.sales_order_no]);
+  const right: [string, string][] = [["Place Of Supply", stateLabel(doc.place_of_supply)]];
+  if (doc.project_name) right.push(["Project", `${doc.project_name}${doc.project_code ? ` (${doc.project_code})` : ""}`]);
+  const kv = (a: [string, string][]) => a.map(([k, v]) => `<tr><td class="lbl" style="width:42%">${esc(k)}</td><td>: <b>${esc(v)}</b></td></tr>`).join("");
+  const ribbonState = doc.display_status as string | undefined;
+  const bank = [company.bank_account_name && `A/c Name: ${esc(company.bank_account_name)}`, company.bank_name && `Bank: ${esc(company.bank_name)}`,
+    company.bank_account_no && `A/c No: ${esc(company.bank_account_no)}`, company.bank_ifsc && `IFSC: ${esc(company.bank_ifsc)}`,
+    company.bank_branch && `Branch: ${esc(company.bank_branch)}`, company.upi_id && `UPI: ${esc(company.upi_id)}`].filter(Boolean).join("<br>");
+  const custName = customer?.name ?? doc.customer_name;
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(doc.doc_no)}</title><style>${CSS}</style></head><body>
+  <div class="page">
+    ${preview && ribbonState ? `<div class="ribbon ${ribbonState === "paid" ? "paid" : ribbonState === "overdue" ? "overdue" : ribbonState === "void" ? "void" : ""}">${esc(STATUS_LABEL[ribbonState] ?? ribbonState)}</div>` : ""}
+    <table class="hdr"><tr>${companyBlock(company)}<td class="title">${DOC_PRINT_TITLE[t]}</td></tr></table>
+    <table class="grid"><tr><td class="half" style="padding:6px 0"><table>${kv(info)}</table></td><td class="half" style="padding:6px 0"><table>${kv(right)}</table></td></tr></table>
+    <table><tr><td class="half" style="padding:0"><div class="band">Bill To</div></td><td class="half" style="padding:0"><div class="band">Ship To</div></td></tr>
+      <tr class="addr"><td class="half"><span class="nm">${esc(custName)}</span><br>${br(doc.billing_address)}${doc.customer_gstin ? `<br>GSTIN ${esc(doc.customer_gstin)}` : ""}</td>
+      <td class="half">${br(doc.shipping_address)}</td></tr></table>
+    ${doc.subject ? `<div style="border-top:1px solid #000;padding:6px 12px"><b>Subject :</b> ${esc(doc.subject)}</div>` : ""}
+    <table class="items"><thead><tr><th rowspan="2" class="c" style="width:28px">#</th><th rowspan="2" style="text-align:left">Item &amp; Description</th><th rowspan="2" class="c">HSN/SAC</th>
+      <th rowspan="2" class="r">Qty</th><th rowspan="2" class="r">Rate</th>${anyDisc ? `<th rowspan="2" class="r">Disc.</th>` : ""}${taxCols}<th rowspan="2" class="r">Amount</th></tr>
+      ${anyTax ? `<tr>${taxSub}</tr>` : ""}</thead><tbody>${rows}</tbody></table>
+    <table class="foot"><tr><td class="left">
+        <div>Total In Words</div><div><b><i>${esc(amountInWords(doc.total))}</i></b></div>
+        ${doc.customer_notes ? `<div style="margin-top:10px">Notes</div><div class="muted" style="white-space:pre-wrap">${esc(doc.customer_notes)}</div>` : ""}
+        ${bank && isInv ? `<div style="margin-top:10px"><b>Bank details</b><br>${bank}</div>` : ""}
+        ${doc.terms ? `<div style="margin-top:10px">Terms &amp; Conditions</div><div class="muted small" style="white-space:pre-wrap">${esc(doc.terms)}</div>` : ""}
+      </td><td style="padding:0">
+        <table class="tot"><tr><td class="r">Sub Total</td><td class="r">${num2(doc.subtotal)}</td></tr>${taxes}
+          ${n(doc.adjustment) ? `<tr><td class="r">${esc(doc.adjustment_label || "Adjustment")}</td><td class="r">${num2(doc.adjustment)}</td></tr>` : ""}
+          <tr class="big"><td class="r">Total</td><td class="r">₹${num2(doc.total)}</td></tr>
+          ${isInv && paid > 0 ? `<tr><td class="r">Payment Made</td><td class="r" style="color:#c00">(-) ${num2(paid)}</td></tr>` : ""}
+          ${isInv && doc.status !== "draft" ? `<tr class="big"><td class="r">Balance Due</td><td class="r">₹${num2(n(doc.total) - paid)}</td></tr>` : ""}
+        </table>
+        <div class="sign" style="display:flex;flex-direction:column;justify-content:flex-end;height:110px;border-top:1px solid #000;text-align:center;padding:8px">
+          <div class="small">For ${esc((company.company_name ?? "").toUpperCase())}</div><div style="margin-top:46px">Authorized Signature</div></div>
+      </td></tr></table>
+  </div>
+  ${preview ? "" : "<script>window.onload=()=>{window.focus();window.print()}</script>"}
+  </body></html>`;
+}
+
+export function paymentReceiptHtml({ txn, allocs, company, customer, preview }: { txn: Row; allocs: Row[]; company: Row; customer?: Row | null; preview?: boolean }) {
+  const used = allocs.reduce((s, a) => s + n(a.amount), 0);
+  const excess = n(txn.amount) + n(txn.tds_amount) - used;
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Payment ${esc(txn.txn_no)}</title><style>${CSS}
+    .pr td{padding:6px 12px}.amt{background:#78ae54;color:#fff;text-align:center;padding:18px;width:220px}</style></head><body>
+  <div class="page">
+    <table class="hdr"><tr>${companyBlock(company)}<td class="title">PAYMENT RECEIPT</td></tr></table>
+    <table class="grid pr"><tr><td style="width:60%;padding:12px">
+        <table><tr><td style="width:45%">Payment Date</td><td><b>${fmtDate(txn.txn_date)}</b></td></tr>
+          <tr><td>Payment#</td><td><b>${esc(txn.txn_no)}</b></td></tr>
+          <tr><td>Reference Number</td><td><b>${esc(txn.reference ?? "")}</b></td></tr>
+          <tr><td>Payment Mode</td><td><b>${esc(String(txn.mode ?? "").toUpperCase())}</b></td></tr>
+          ${n(txn.tds_amount) ? `<tr><td>Amount received</td><td><b>₹${num2(txn.amount)}</b></td></tr><tr><td>TDS deducted</td><td><b>₹${num2(txn.tds_amount)}</b></td></tr>` : ""}
+          <tr><td>Amount Received In Words</td><td><b><i>${esc(amountInWords(n(txn.amount)))}</i></b></td></tr></table>
+      </td><td style="vertical-align:middle;padding:12px"><div class="amt">Amount Received<br><span style="font-size:22px">₹${num2(txn.amount)}</span></div></td></tr></table>
+    <div style="border-top:1px solid #000;padding:10px 12px"><div class="muted">Received From</div><div class="nm" style="color:#1f5fbf;font-weight:bold">${esc(customer?.name ?? txn.party_name)}</div>${br(customer?.address)}</div>
+    ${allocs.length ? `<table class="items"><thead><tr><th style="text-align:left">Invoice Number</th><th>Invoice Date</th><th class="r">Invoice Amount</th><th class="r">Payment Amount</th></tr></thead>
+      <tbody>${allocs.map(a => `<tr><td>${esc(a.invoice_no)}</td><td class="c">${fmtDate(a.invoice_date)}</td><td class="r">${num2(a.invoice_total)}</td><td class="r">${num2(a.amount)}</td></tr>`).join("")}</tbody></table>` : ""}
+    ${excess > 0.001 ? `<div style="border-top:1px solid #000;padding:8px 12px">Excess amount kept as credit (advance): <b>₹${num2(excess)}</b></div>` : ""}
+    <div class="sign" style="display:flex;flex-direction:column;justify-content:flex-end;height:100px;border-top:1px solid #000;text-align:right;padding:8px 16px"><div>Authorized Signature</div></div>
+  </div>
+  ${preview ? "" : "<script>window.onload=()=>{window.focus();window.print()}</script>"}
+  </body></html>`;
+}
+
+/** Customer statement (Zoho "Statement of Accounts"). lines: {date, type, ref, details, debit, credit}. */
+export function statementHtml({ company, customer, from, to, opening, lines }: { company: Row; customer: Row; from: string; to: string; opening: number; lines: Row[] }) {
+  let bal = opening;
+  const rows = lines.map(l => { bal = r2(bal + n(l.debit) - n(l.credit));
+    return `<tr><td>${fmtDate(l.date)}</td><td>${esc(l.type)}</td><td>${esc(l.ref)}</td><td>${esc(l.details ?? "")}</td><td class="r">${n(l.debit) ? num2(l.debit) : ""}</td><td class="r">${n(l.credit) ? num2(l.credit) : ""}</td><td class="r">${num2(bal)}</td></tr>`; }).join("");
+  const inv = lines.reduce((s, l) => s + n(l.debit), 0), rec = lines.reduce((s, l) => s + n(l.credit), 0);
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Statement ${esc(customer.name)}</title><style>${CSS}</style></head><body>
+  <div class="page">
+    <table class="hdr"><tr>${companyBlock(company)}<td class="title" style="font-size:20px">STATEMENT OF ACCOUNTS<div class="small" style="font-size:12px">${fmtDate(from)} To ${fmtDate(to)}</div></td></tr></table>
+    <table class="grid"><tr><td class="half" style="padding:10px 12px"><div class="muted">To</div><div style="color:#1f5fbf;font-weight:bold">${esc(customer.name)}</div>${br(customer.address)}${customer.gstin ? `<br>GSTIN ${esc(customer.gstin)}` : ""}</td>
+      <td class="half" style="padding:0"><div class="band">Account Summary</div><table class="tot">
+        <tr><td>Opening Balance</td><td class="r">₹${num2(opening)}</td></tr><tr><td>Invoiced Amount</td><td class="r">₹${num2(inv)}</td></tr>
+        <tr><td>Amount Received</td><td class="r">₹${num2(rec)}</td></tr><tr class="big"><td>Balance Due</td><td class="r">₹${num2(opening + inv - rec)}</td></tr></table></td></tr></table>
+    <table class="items"><thead><tr><th style="text-align:left">Date</th><th style="text-align:left">Transactions</th><th style="text-align:left">Ref</th><th style="text-align:left">Details</th><th class="r">Amount</th><th class="r">Payments</th><th class="r">Balance</th></tr></thead>
+      <tbody><tr><td>${fmtDate(from)}</td><td>***Opening Balance***</td><td></td><td></td><td class="r">${num2(opening)}</td><td></td><td class="r">${num2(opening)}</td></tr>${rows}</tbody>
+      <tfoot><tr><td colspan="6" class="r"><b>Balance Due</b></td><td class="r"><b>₹${num2(bal)}</b></td></tr></tfoot></table>
+  </div><script>window.onload=()=>{window.focus();window.print()}</script></body></html>`;
+}
+
+export function openPrint(html: string) {
+  const w = window.open("", "_blank");
+  if (!w) return false;
+  w.document.write(html);
+  w.document.close();
+  return true;
+}
+export { inr };

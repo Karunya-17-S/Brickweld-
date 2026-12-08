@@ -6,6 +6,8 @@ import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/lib/auth";
 import { can } from "@/lib/perms";
 import { n, todayISO, inr, fmtDate } from "@/lib/format";
+import { GST_TREATMENT, PAYMENT_TERMS, STATES, stateFromGstin, stateLabel } from "@/lib/sales";
+import { useCompanyState } from "../gst";
 
 interface Base { open: boolean; onClose: () => void; initial?: Row }
 function Footer({ onClose, busy, disabled }: { onClose: () => void; busy?: boolean; disabled?: boolean }) {
@@ -53,26 +55,55 @@ export function ProjectForm({ open, onClose, initial }: Base) {
   );
 }
 
-export function PartyForm({ open, onClose, initial, type = "supplier" }: Base & { type?: "client" | "supplier" | "contractor" }) {
+export function PartyForm({ open, onClose, initial, type = "supplier", onSaved }: Base & { type?: "client" | "supplier" | "contractor"; onSaved?: (id: string) => void }) {
   const [f, setF] = useState<Row>({});
-  useEffect(() => { if (open) setF(initial ?? { type, name: "", code: "", contact_person: "", phone: "", email: "", gstin: "", address: "", notes: "", active: true }); }, [open, initial, type]);
+  const companyState = useCompanyState();
+  useEffect(() => {
+    if (open) setF(initial ? { ...initial } : { type, name: "", code: "", contact_person: "", phone: "", email: "", gstin: "", address: "", notes: "", active: true,
+      customer_kind: "business", gst_treatment: "registered", place_of_supply: "", pan: "", payment_terms: "due_on_receipt", shipping_address: "" });
+  }, [open, initial, type]);
+  const isClient = f.type === "client";
   const save = useAction(async () => {
-    const v = clean({ type: f.type, name: f.name.trim(), code: f.code, contact_person: f.contact_person, phone: f.phone, email: f.email, gstin: f.gstin?.toUpperCase(), address: f.address, notes: f.notes, active: f.active });
-    if (initial?.id) await updateRow("parties", initial.id, v); else await insertRow("parties", v);
+    const base = { type: f.type, name: f.name.trim(), code: f.code, contact_person: f.contact_person, phone: f.phone, email: f.email, gstin: f.gstin?.trim().toUpperCase(), address: f.address, notes: f.notes, active: f.active };
+    const extra = isClient ? { customer_kind: f.customer_kind || "business", gst_treatment: f.gst_treatment || null, place_of_supply: f.place_of_supply || stateFromGstin(f.gstin) || companyState,
+      pan: f.pan?.toUpperCase(), payment_terms: f.payment_terms || "due_on_receipt", shipping_address: f.shipping_address } : {};
+    const v = clean({ ...base, ...extra });
+    if (initial?.id) { await updateRow("parties", initial.id, v); return initial.id as string; }
+    return (await insertRow("parties", v)).id as string;
   }, "Saved");
-  const label = f.type === "client" ? "client" : f.type === "contractor" ? "contractor" : "supplier";
+  const label = f.type === "client" ? "customer" : f.type === "contractor" ? "contractor" : "supplier";
+  const setGstin = (g: string) => {
+    const up = g.toUpperCase();
+    const st = stateFromGstin(up);
+    setF({ ...f, gstin: up, ...(st ? { place_of_supply: st } : {}), ...(up.length >= 12 && !f.pan ? { pan: up.slice(2, 12) } : {}) });
+  };
+  const gstinBad = !!f.gstin && !/^\d{2}[A-Z0-9]{13}$/.test(f.gstin.trim().toUpperCase());
   return (
-    <Modal open={open} onClose={onClose} title={initial ? `Edit ${initial.name}` : `New ${label}`} footer={<Footer onClose={onClose} busy={save.isPending} disabled={!f.name?.trim()} />}>
-      <form id="xform" onSubmit={e => { e.preventDefault(); save.mutate(undefined, { onSuccess: onClose }); }} className="grid grid-cols-2 gap-4">
-        <Field label="Name" required className="col-span-2"><Input value={f.name ?? ""} onChange={e => setF({ ...f, name: e.target.value })} /></Field>
-        {!initial && <Field label="Type"><Select value={f.type} onChange={e => setF({ ...f, type: e.target.value })}><option value="supplier">Supplier</option><option value="contractor">Contractor</option><option value="client">Client</option></Select></Field>}
+    <Modal open={open} onClose={onClose} width={isClient ? "max-w-3xl" : "max-w-2xl"} title={initial ? `Edit ${initial.name}` : `New ${label}`} footer={<Footer onClose={onClose} busy={save.isPending} disabled={!f.name?.trim()} />}>
+      <form id="xform" onSubmit={e => { e.preventDefault(); save.mutate(undefined, { onSuccess: id => { onSaved?.(id); onClose(); } }); }} className="grid grid-cols-2 gap-4">
+        {isClient && <Field label="Customer type" className="col-span-2"><div className="flex gap-5 pt-1 text-sm">
+          {[["business", "Business"], ["individual", "Individual"]].map(([k, l]) => <label key={k} className="flex items-center gap-1.5"><input type="radio" checked={f.customer_kind === k} onChange={() => setF({ ...f, customer_kind: k })} />{l}</label>)}
+        </div></Field>}
+        <Field label={isClient ? "Customer display name" : "Name"} required className="col-span-2"><Input value={f.name ?? ""} onChange={e => setF({ ...f, name: e.target.value })} placeholder={isClient ? "e.g. M/S. Embassy Pristine" : ""} /></Field>
+        {!initial && <Field label="Type"><Select value={f.type} onChange={e => setF({ ...f, type: e.target.value })}><option value="supplier">Supplier</option><option value="contractor">Contractor</option><option value="client">Customer (client)</option></Select></Field>}
         <Field label="Contact person"><Input value={f.contact_person ?? ""} onChange={e => setF({ ...f, contact_person: e.target.value })} /></Field>
         <Field label="Phone"><Input value={f.phone ?? ""} onChange={e => setF({ ...f, phone: e.target.value })} /></Field>
         <Field label="Email"><Input type="email" value={f.email ?? ""} onChange={e => setF({ ...f, email: e.target.value })} /></Field>
-        <Field label="GSTIN"><Input value={f.gstin ?? ""} onChange={e => setF({ ...f, gstin: e.target.value })} /></Field>
+        {isClient && <Field label="GST treatment"><Select value={f.gst_treatment ?? ""} onChange={e => setF({ ...f, gst_treatment: e.target.value })}>
+          <option value="">Select</option>{GST_TREATMENT.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</Select></Field>}
+        <Field label="GSTIN" error={gstinBad ? "A GSTIN has 15 characters and starts with the 2-digit state code" : null}><Input value={f.gstin ?? ""} maxLength={15} onChange={e => isClient ? setGstin(e.target.value) : setF({ ...f, gstin: e.target.value })} /></Field>
+        {isClient && <>
+          <Field label="Place of supply" hint="Filled from the GSTIN. Other state → IGST on invoices"><Select value={f.place_of_supply || ""} onChange={e => setF({ ...f, place_of_supply: e.target.value })}>
+            <option value="">{stateLabel(companyState)} (same as company)</option>{STATES.map(([c, nm]) => <option key={c} value={c}>[{c}] {nm}</option>)}</Select></Field>
+          <Field label="PAN"><Input value={f.pan ?? ""} maxLength={10} onChange={e => setF({ ...f, pan: e.target.value.toUpperCase() })} /></Field>
+          <Field label="Payment terms"><Select value={f.payment_terms ?? "due_on_receipt"} onChange={e => setF({ ...f, payment_terms: e.target.value })}>
+            {PAYMENT_TERMS.filter(([k]) => k !== "custom").map(([k, l]) => <option key={k} value={k}>{l}</option>)}</Select></Field>
+        </>}
         <Field label="Code"><Input value={f.code ?? ""} onChange={e => setF({ ...f, code: e.target.value })} /></Field>
-        <Field label="Address" className="col-span-2"><Textarea value={f.address ?? ""} onChange={e => setF({ ...f, address: e.target.value })} /></Field>
-        <Field label="Notes" className="col-span-2"><Input value={f.notes ?? ""} onChange={e => setF({ ...f, notes: e.target.value })} placeholder="Bank details, payment terms…" /></Field>
+        <Field label={isClient ? "Billing address" : "Address"} className={isClient ? "" : "col-span-2"}><Textarea rows={isClient ? 4 : 2} value={f.address ?? ""} onChange={e => setF({ ...f, address: e.target.value })} /></Field>
+        {isClient && <Field label="Shipping address" hint="Site address printed as Ship To. Leave empty to use the project's site."><Textarea rows={4} value={f.shipping_address ?? ""} onChange={e => setF({ ...f, shipping_address: e.target.value })} />
+          <button type="button" className="mt-1 text-xs text-brand-600 hover:underline" onClick={() => setF({ ...f, shipping_address: f.address ?? "" })}>Copy billing address</button></Field>}
+        <Field label="Notes" className="col-span-2"><Input value={f.notes ?? ""} onChange={e => setF({ ...f, notes: e.target.value })} placeholder={isClient ? "Remarks (not printed)" : "Bank details, payment terms…"} /></Field>
         {initial && <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!!f.active} onChange={e => setF({ ...f, active: e.target.checked })} /> Active</label>}
       </form>
     </Modal>

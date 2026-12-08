@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Modal, Field, Input, Textarea, MoneyInput, Select, Spinner, Badge } from "../ui";
 import { AccountSelect, CategorySelect, ModeSelect, PartySelect, ProjectSelect, EmployeeSelect, useAccounts } from "../pickers";
-import { useAction, useList, insertRow, updateRow, rpc, clean, fetchAll, type Row } from "@/lib/data";
+import { useAction, useList, insertRow, updateRow, rpc, fetchAll, type Row } from "@/lib/data";
 import { GstLines, GstTypeSelect, gstTypeFor, useCompanyGstin, type GstType } from "../gst";
 import { inr, n, todayISO, fmtDate } from "@/lib/format";
 import { toast } from "../toast";
@@ -114,39 +114,6 @@ export function ExpenseForm({ open, onClose, initial, projectId }: Base & { init
           </div>
         </div>
         <div className="text-xs text-ink-500">One shop bill = one entry in the cash book, with the items listed inside it.</div>
-      </form>
-    </Modal>
-  );
-}
-
-// ---------------- Client receipt ----------------
-export function ReceiptForm({ open, onClose, initial, projectId }: Base & { initial?: Row; projectId?: string }) {
-  const { data: projects } = useList("projects", { select: "id,client_id" });
-  const blank = { txn_date: todayISO(), account_id: "", amount: "", project_id: projectId ?? "", party_id: "", mode: "neft", reference: "", description: "" };
-  const [f, setF] = useState<Row>(blank);
-  useEffect(() => { if (open) setF(initial ? { ...blank, ...initial, amount: String(initial.amount) } : blank); /* eslint-disable-next-line */ }, [open, initial]);
-  useEffect(() => {
-    if (!f.project_id || f.party_id) return;
-    const c = (projects ?? []).find(p => p.id === f.project_id)?.client_id;
-    if (c) setF(x => ({ ...x, party_id: c }));
-  }, [f.project_id, f.party_id, projects]);
-  const save = useAction(async () => {
-    const v = clean({ ...f, amount: n(f.amount), direction: "in", category: "client_receipt" });
-    if (initial?.id) await updateRow("transactions", initial.id, { txn_date: v.txn_date, account_id: v.account_id, amount: v.amount, project_id: v.project_id, party_id: v.party_id, mode: v.mode, reference: v.reference, description: v.description });
-    else await insertRow("transactions", v);
-  }, initial ? "Receipt updated" : "Payment received recorded");
-  const ok = f.account_id && n(f.amount) > 0 && f.project_id;
-  return (
-    <Modal open={open} onClose={onClose} title={initial ? "Edit client receipt" : "Receive payment from client"} footer={<Footer onClose={onClose} busy={save.isPending} disabled={!ok} />}>
-      <form id="mform" onSubmit={e => { e.preventDefault(); save.mutate(undefined, { onSuccess: onClose }); }} className="grid grid-cols-2 gap-4">
-        <Field label="Project" required><ProjectSelect includeOffice={false} value={f.project_id} onChange={v => setF({ ...f, project_id: v, party_id: "" })} /></Field>
-        <Field label="Client"><PartySelect type="client" value={f.party_id ?? ""} onChange={v => setF({ ...f, party_id: v })} /></Field>
-        <Field label="Date" required><Input type="date" value={f.txn_date} onChange={e => setF({ ...f, txn_date: e.target.value })} /></Field>
-        <Field label="Amount received" required><MoneyInput value={f.amount} onChange={v => setF({ ...f, amount: v })} /></Field>
-        <Field label="Deposited to" required><AccountSelect value={f.account_id} onChange={v => setF({ ...f, account_id: v })} /></Field>
-        <Field label="Mode"><ModeSelect value={f.mode} onChange={v => setF({ ...f, mode: v })} /></Field>
-        <Field label="Reference (UTR / cheque no.)"><Input value={f.reference ?? ""} onChange={e => setF({ ...f, reference: e.target.value })} /></Field>
-        <Field label="Notes"><Input value={f.description ?? ""} onChange={e => setF({ ...f, description: e.target.value })} placeholder="e.g. 2nd stage payment" /></Field>
       </form>
     </Modal>
   );

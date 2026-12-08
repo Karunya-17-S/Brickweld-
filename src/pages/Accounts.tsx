@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { Landmark, Wallet, Plus, ArrowLeftRight, Pencil } from "lucide-react";
 import { useList, useAction, rpc, insertRow, type Row } from "@/lib/data";
 import { useAuth } from "@/lib/auth";
@@ -197,6 +197,7 @@ function BatchDrawer({ batch, onClose }: { batch: Row; onClose: () => void }) {
 
 function SingleTxnDrawer({ txn, onClose }: { txn: Row | null; onClose: () => void }) {
   const { role } = useAuth();
+  const nav = useNavigate();
   const { openForm } = useForms();
   const [act, setAct] = useState<"void" | "delete" | null>(null);
   const allocs = useList("payment_allocations", { eq: { transaction_id: txn?.id }, enabled: !!txn });
@@ -215,7 +216,9 @@ function SingleTxnDrawer({ txn, onClose }: { txn: Row | null; onClose: () => voi
       subtitle={`${fmtDate(txn.txn_date)} · ${txn.account_name}`}
       actions={!txn.is_void ? <>
         {editKind && quickEditable(txn) && <button className="btn-secondary py-1.5" onClick={() => { onClose(); openForm(editKind, { initial: txn }); }}><Pencil className="h-4 w-4" /> Edit</button>}
-        {n(txn.unapplied) > 0 && <button className="btn-secondary py-1.5" onClick={() => { onClose(); openForm("applycredit", { txn }); }}>Apply to bills</button>}
+        {n(txn.unapplied) > 0 && txn.category !== "client_receipt" && <button className="btn-secondary py-1.5" onClick={() => { onClose(); openForm("applycredit", { txn }); }}>Apply to bills</button>}
+        {n(txn.unapplied) > 0 && txn.category === "client_receipt" && txn.party_id && <button className="btn-secondary py-1.5" onClick={() => { onClose(); openForm("invcredit", { txn }); }}>Apply to invoices</button>}
+        {txn.category === "client_receipt" && <button className="btn-secondary py-1.5" onClick={() => { onClose(); nav(`/sales?tab=payments&id=${txn.id}`); }}>Open in Sales</button>}
         <button className="btn-secondary py-1.5" onClick={() => setAct("void")}>Void</button>
         <button className="btn-ghost py-1.5 text-red-600" onClick={() => setAct("delete")}>Delete</button>
       </> : <button className="btn-secondary py-1.5" onClick={() => unvoid.mutate(undefined, { onSuccess: onClose })}>Un-void</button>}>
@@ -236,6 +239,12 @@ function SingleTxnDrawer({ txn, onClose }: { txn: Row | null; onClose: () => voi
                   <td className="px-4 py-2 text-right">{n(i.gst_percent)}%</td><td className="px-4 py-2 text-right tabular-nums">{inr(n(i.amount) + n(i.tax))}</td></tr>))}
               </tbody>
             </table>
+          </Section>
+        )}
+        {txn.category === "client_receipt" && (
+          <Section title={`Invoices paid (${inr(txn.applied)} of ${inr(n(txn.amount) + n(txn.tds_amount))}${n(txn.tds_amount) ? " incl. TDS " + inr(txn.tds_amount) : ""})`}>
+            <div className="px-4 py-3 text-sm">{txn.invoice_nos ? txn.invoice_nos : <span className="text-ink-500">Not applied to any invoice — kept as the customer's credit (advance).</span>}
+              {n(txn.unapplied) > 0 && txn.invoice_nos && <span className="ml-2 text-emerald-700">· unused {inr(txn.unapplied)}</span>}</div>
           </Section>
         )}
         {["supplier_payment", "contractor_payment"].includes(txn.category) && (
@@ -438,18 +447,27 @@ export function BillDrawer({ bill, onClose }: { bill: Row | null; onClose: () =>
 // ---------------- Receivables ----------------
 function Receivables() {
   const { openForm } = useForms();
+  const nav = useNavigate();
   const list = useList("v_project_summary", { eq: { kind: "site" }, order: [{ col: "name" }] });
   return (
-    <DataTable rows={(list.data ?? []).filter(p => n(p.contract_value) > 0 || n(p.received) > 0)} loading={list.isLoading} exportName="receivables" defaultSort={{ key: "receivable", desc: true }}
-      cols={[
-        { key: "name", header: "Project", render: r => <div><div className="font-medium">{r.name}</div><div className="text-xs text-ink-500">{r.code}</div></div> },
-        { key: "client_name", header: "Client" }, { key: "status", header: "Status", render: r => <StatusBadge status={r.status} /> },
-        { key: "contract_value", header: "Contract (incl. variations)", money: true, total: true },
-        { key: "received", header: "Received", money: true, total: true },
-        { key: "receivable", header: "To receive", money: true, total: true, render: r => <span className="font-semibold">{inr(r.receivable)}</span> },
-        { key: "pct", header: "Collected", align: "right", value: r => n(r.contract_value) ? Math.round(n(r.received) / n(r.contract_value) * 100) : 0, render: r => n(r.contract_value) ? `${Math.round(n(r.received) / n(r.contract_value) * 100)}%` : "—" },
-        { key: "act", header: "", csv: false, render: r => <button className="btn-secondary px-2 py-1 text-xs" onClick={() => openForm("receipt", { projectId: r.id })}>Receive</button> },
-      ]} emptyTitle="No contract values yet" emptyHint="Set the contract value on each project to track what clients owe." />
+    <div>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-brand-50/50 px-6 py-2.5 text-sm text-ink-700">
+        <span>By project: contract value vs invoiced vs received. What each customer owes on invoices is in <b>Sales → Customers</b>.</span>
+        <button className="btn-secondary py-1 text-xs" onClick={() => nav("/sales?tab=customers")}>Open customers</button>
+      </div>
+      <DataTable rows={(list.data ?? []).filter(p => n(p.contract_value) > 0 || n(p.received) > 0 || n(p.invoiced) > 0)} loading={list.isLoading} exportName="receivables" defaultSort={{ key: "invoice_balance", desc: true }}
+        cols={[
+          { key: "name", header: "Project", render: r => <div><div className="font-medium">{r.name}</div><div className="text-xs text-ink-500">{r.code}</div></div> },
+          { key: "client_name", header: "Client" }, { key: "status", header: "Status", render: r => <StatusBadge status={r.status} /> },
+          { key: "contract_value", header: "Contract (incl. variations)", money: true, total: true },
+          { key: "invoiced", header: "Invoiced", money: true, total: true },
+          { key: "received", header: "Received (incl. TDS)", money: true, total: true },
+          { key: "invoice_balance", header: "Due on invoices", money: true, total: true, render: r => <span className="font-semibold">{inr(r.invoice_balance)}</span> },
+          { key: "receivable", header: "Contract left to receive", money: true, total: true },
+          { key: "pct", header: "Collected", align: "right", value: r => n(r.contract_value) ? Math.round(n(r.received) / n(r.contract_value) * 100) : 0, render: r => n(r.contract_value) ? `${Math.round(n(r.received) / n(r.contract_value) * 100)}%` : "—" },
+          { key: "act", header: "", csv: false, render: r => <button className="btn-secondary px-2 py-1 text-xs" onClick={() => openForm("receipt", { projectId: r.id })}>Receive</button> },
+        ]} emptyTitle="No contract values yet" emptyHint="Set the contract value on each project to track what clients owe." />
+    </div>
   );
 }
 

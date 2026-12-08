@@ -10,6 +10,7 @@ import { LoginPage, NoRolePage } from "./pages/Login";
 
 // Each screen is its own chunk so the first load on a site phone stays small.
 const DashboardPage = lazy(() => import("./pages/Dashboard").then(m => ({ default: m.DashboardPage })));
+const SalesPage = lazy(() => import("./pages/Sales").then(m => ({ default: m.SalesPage })));
 const ProjectsPage = lazy(() => import("./pages/Projects").then(m => ({ default: m.ProjectsPage })));
 const ProjectDetailPage = lazy(() => import("./pages/Projects").then(m => ({ default: m.ProjectDetailPage })));
 const AttendancePage = lazy(() => import("./pages/Attendance").then(m => ({ default: m.AttendancePage })));
@@ -40,6 +41,7 @@ export function App() {
         <Route element={<Layout />}>
           <Route path="/" element={<Navigate to={HOME_BY_ROLE[role]} replace />} />
           <Route path="/dashboard" element={<Guard k="dashboard"><DashboardPage /></Guard>} />
+          <Route path="/sales" element={<Guard k="sales"><SalesPage /></Guard>} />
           <Route path="/projects" element={<Guard k="projects"><ProjectsPage /></Guard>} />
           <Route path="/projects/:id" element={<Guard k="projects"><ProjectDetailPage /></Guard>} />
           <Route path="/attendance" element={<Guard k="attendance"><AttendancePage /></Guard>} />

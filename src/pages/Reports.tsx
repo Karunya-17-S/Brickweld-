@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Printer, Download, BarChart3, BookOpen, Clock, Users, ShoppingCart, HardHat, Receipt, Wallet, CalendarDays, Package, Landmark } from "lucide-react";
+import { Printer, Download, BarChart3, BookOpen, Clock, Users, ShoppingCart, HardHat, Receipt, Wallet, CalendarDays, Package, Landmark, FileText } from "lucide-react";
 import { useList, type Row } from "@/lib/data";
 import { useAuth } from "@/lib/auth";
 import { can } from "@/lib/perms";
@@ -10,19 +10,27 @@ import { Select, Input, MiniField, Loading, Empty, cx } from "@/components/ui";
 import { ProjectSelect, PartySelect, AccountSelect, CategorySelect, useProjects, useAccounts, useEmployees, useTeams } from "@/components/pickers";
 import { gstSplit } from "@/components/gst";
 import { groupWageBatches } from "@/lib/batches";
+import { stateLabel, STATUS_LABEL, statementLines, r2 } from "@/lib/sales";
 
-type Key = "gst" | "pnl" | "daybook" | "account" | "payables" | "receivables" | "wages" | "purchases" | "contractor" | "party" | "expenses" | "attendance" | "materials";
+type Key = "sales_customer" | "sales_item" | "sales_register" | "payments_rcvd" | "cust_balances" | "ar_ageing" | "cust_statement" | "gst" | "pnl" | "daybook" | "account" | "payables" | "receivables" | "wages" | "purchases" | "contractor" | "party" | "expenses" | "attendance" | "materials";
 interface Def { key: Key; label: string; icon: ReactNode; fin: boolean; group: string }
 const REPORTS: Def[] = [
   { key: "pnl", label: "Profit & loss by project", icon: <BarChart3 className="h-4 w-4" />, fin: true, group: "Business" },
-  { key: "receivables", label: "Client receivables", icon: <Landmark className="h-4 w-4" />, fin: true, group: "Business" },
+  { key: "receivables", label: "Project contract vs received", icon: <Landmark className="h-4 w-4" />, fin: true, group: "Business" },
+  { key: "gst", label: "GST summary (output − input)", icon: <Receipt className="h-4 w-4" />, fin: true, group: "Business" },
+  { key: "sales_customer", label: "Sales by customer", icon: <BarChart3 className="h-4 w-4" />, fin: true, group: "Sales" },
+  { key: "sales_item", label: "Sales by item", icon: <Package className="h-4 w-4" />, fin: true, group: "Sales" },
+  { key: "sales_register", label: "Sales register (GSTR-1)", icon: <FileText className="h-4 w-4" />, fin: true, group: "Sales" },
+  { key: "payments_rcvd", label: "Payments received", icon: <Wallet className="h-4 w-4" />, fin: true, group: "Sales" },
+  { key: "cust_balances", label: "Customer balances", icon: <Users className="h-4 w-4" />, fin: true, group: "Receivables" },
+  { key: "ar_ageing", label: "Receivables ageing", icon: <Clock className="h-4 w-4" />, fin: true, group: "Receivables" },
+  { key: "cust_statement", label: "Customer statement", icon: <BookOpen className="h-4 w-4" />, fin: true, group: "Receivables" },
   { key: "daybook", label: "Day book", icon: <BookOpen className="h-4 w-4" />, fin: true, group: "Money" },
   { key: "account", label: "Bank / petty cash statement", icon: <Wallet className="h-4 w-4" />, fin: true, group: "Money" },
   { key: "expenses", label: "Expenses by category", icon: <Receipt className="h-4 w-4" />, fin: true, group: "Money" },
   { key: "payables", label: "Payables ageing", icon: <Clock className="h-4 w-4" />, fin: true, group: "Suppliers & contractors" },
   { key: "party", label: "Supplier / contractor statement", icon: <BookOpen className="h-4 w-4" />, fin: true, group: "Suppliers & contractors" },
   { key: "purchases", label: "Purchase register", icon: <ShoppingCart className="h-4 w-4" />, fin: true, group: "Suppliers & contractors" },
-  { key: "gst", label: "GST summary (input GST)", icon: <Receipt className="h-4 w-4" />, fin: true, group: "Suppliers & contractors" },
   { key: "contractor", label: "Contractor work orders", icon: <HardHat className="h-4 w-4" />, fin: true, group: "Suppliers & contractors" },
   { key: "wages", label: "Wage register", icon: <Users className="h-4 w-4" />, fin: true, group: "Labour" },
   { key: "attendance", label: "Attendance summary", icon: <CalendarDays className="h-4 w-4" />, fin: false, group: "Labour" },
@@ -55,10 +63,13 @@ export function ReportsPage() {
   const [ttype, setTtype] = useState("");         // entry type (txn category)
   const [accType, setAccType] = useState("");     // bank / petty_cash
   const [detail, setDetail] = useState(false);    // expenses: summary or every entry
+  const [customer, setCustomer] = useState("");   // sales reports
+  const [basis, setBasis] = useState<"invoiced" | "received">("invoiced"); // P&L income basis
+  const [gstMode, setGstMode] = useState<"excl" | "incl">("excl");         // P&L with / without GST
   const [csv, setCsv] = useState<{ headers: string[]; rows: (string | number | null)[][] } | null>(null);
-  const needsRange = !["receivables", "payables", "contractor"].includes(key);
+  const needsRange = !["receivables", "payables", "contractor", "cust_balances", "ar_ageing"].includes(key);
   const groups = [...new Set(list.map(r => r.group))];
-  const props = { from, to, project, party, account, team, category, ttype, accType, detail, setCsv };
+  const props = { from, to, project, party, account, team, category, ttype, accType, detail, customer, basis, gstMode, setCsv };
   return (
     <div className="flex min-h-[calc(100vh-56px)]">
       <aside className="no-print w-64 shrink-0 border-r border-slate-200 bg-white py-4">
@@ -83,7 +94,15 @@ export function ReportsPage() {
             <MiniField label="From"><Input type="date" className="w-40 py-1.5" value={from} onChange={e => { setPreset("Custom"); setRange([e.target.value, to]); }} /></MiniField>
             <MiniField label="To"><Input type="date" className="w-40 py-1.5" value={to} onChange={e => { setPreset("Custom"); setRange([from, e.target.value]); }} /></MiniField>
           </>}
-          {["pnl", "daybook", "expenses", "wages", "purchases", "gst", "attendance", "materials", "contractor", "payables"].includes(key) && key !== "pnl" &&
+          {key === "pnl" && <>
+            <MiniField label="Income"><Select className="w-52 py-1.5" value={basis} onChange={e => setBasis(e.target.value as "invoiced")}><option value="invoiced">Invoiced (sales, like Zoho)</option><option value="received">Cash received</option></Select></MiniField>
+            <MiniField label="GST"><Select className="w-44 py-1.5" value={basis === "received" ? "incl" : gstMode} disabled={basis === "received"} onChange={e => setGstMode(e.target.value as "excl")}><option value="excl">Excluding GST</option><option value="incl">Including GST</option></Select></MiniField>
+          </>}
+          {["sales_customer", "sales_item", "sales_register", "payments_rcvd", "cust_statement", "ar_ageing"].includes(key) &&
+            <MiniField label="Customer"><CustomerPick value={customer} onChange={setCustomer} required={key === "cust_statement"} /></MiniField>}
+          {["sales_register", "ar_ageing"].includes(key) && <MiniField label="Show"><Select className="w-44 py-1.5" value={detail ? "d" : "s"} onChange={e => setDetail(e.target.value === "d")}>
+            {key === "sales_register" ? <><option value="s">One row per invoice</option><option value="d">HSN / SAC summary</option></> : <><option value="s">By customer</option><option value="d">Every invoice</option></>}</Select></MiniField>}
+          {["daybook", "expenses", "wages", "purchases", "gst", "attendance", "materials", "contractor", "payables", "sales_customer", "sales_item", "sales_register", "payments_rcvd"].includes(key) &&
             <MiniField label="Project"><ProjectSelect className="w-56 py-1.5" value={project} onChange={setProject} placeholder="All projects" /></MiniField>}
           {key === "party" && <MiniField label="Supplier / contractor"><PartyPick value={party} onChange={setParty} /></MiniField>}
           {key === "account" && <MiniField label="Account"><AccountSelect className="w-60 py-1.5" value={account} onChange={setAccount} placeholder="Choose account" showBalance={false} /></MiniField>}
@@ -109,6 +128,13 @@ export function ReportsPage() {
             </div>
             <div className="p-0">
               {key === "pnl" && <PnL {...props} />}
+              {key === "sales_customer" && <SalesByCustomer {...props} />}
+              {key === "sales_item" && <SalesByItem {...props} />}
+              {key === "sales_register" && <SalesRegister {...props} />}
+              {key === "payments_rcvd" && <PaymentsReceived {...props} />}
+              {key === "cust_balances" && <CustomerBalances {...props} />}
+              {key === "ar_ageing" && <ArAgeing {...props} />}
+              {key === "cust_statement" && <CustomerStatementR {...props} />}
               {key === "receivables" && <ReceivablesR {...props} />}
               {key === "daybook" && <DayBook {...props} />}
               {key === "account" && <AccountStatement {...props} />}
@@ -134,12 +160,17 @@ function PartyPick({ value, onChange }: { value: string; onChange: (v: string) =
   const [t, setT] = useState<"supplier" | "contractor">("supplier");
   return <div className="flex gap-1"><Select className="w-32 py-1.5" value={t} onChange={e => { setT(e.target.value as "supplier"); onChange(""); }}><option value="supplier">Supplier</option><option value="contractor">Contractor</option></Select><PartySelect type={t} className="w-56 py-1.5" value={value} onChange={onChange} /></div>;
 }
+function CustomerPick({ value, onChange, required }: { value: string; onChange: (v: string) => void; required?: boolean }) {
+  const list = useList("parties", { select: "id,name", eq: { type: "client" }, order: [{ col: "name" }] });
+  return <Select className="w-60 py-1.5" value={value} onChange={e => onChange(e.target.value)}><option value="">{required ? "Choose customer" : "All customers"}</option>{(list.data ?? []).map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</Select>;
+}
 function TeamPick({ value, onChange }: { value: string; onChange: (v: string) => void }) {
   const teams = useTeams();
   return <Select className="w-44 py-1.5" value={value} onChange={e => onChange(e.target.value)}><option value="">All teams</option>{(teams.data ?? []).map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</Select>;
 }
 
-type P = { from: string; to: string; project: string; party: string; account: string; team: string; category: string; ttype: string; accType: string; detail: boolean; setCsv: (c: { headers: string[]; rows: (string | number | null)[][] } | null) => void };
+type P = { from: string; to: string; project: string; party: string; account: string; team: string; category: string; ttype: string; accType: string; detail: boolean;
+  customer: string; basis: "invoiced" | "received"; gstMode: "excl" | "incl"; setCsv: (c: { headers: string[]; rows: (string | number | null)[][] } | null) => void };
 
 // ---- generic report table -------------------------------------------------
 interface RCol { h: string; v: (r: Row) => string | number | null | undefined; money?: boolean; num?: boolean; total?: boolean; bold?: boolean; cls?: (r: Row) => string | undefined }
@@ -168,29 +199,39 @@ function RTable({ cols, rows, setCsv, empty = "No data for this period", footer,
 }
 
 // ---- P&L ------------------------------------------------------------------
-function PnL({ from, to, setCsv }: P) {
+function PnL({ from, to, basis, gstMode: gm, setCsv }: P) {
+  const gstMode = basis === "received" ? "incl" : gm;
   const projects = useProjects();
   const fin = useList("project_financials", { select: "project_id,contract_value", order: [{ col: "project_id" }] });
-  const tx = useList("v_transactions", { select: "id,category,amount,project_id,is_void,txn_date", gte: { txn_date: from }, lte: { txn_date: to }, inList: { category: ["client_receipt", "expense", "other_income"] } });
+  const tx = useList("v_transactions", { select: "id,category,amount,project_id,is_void,txn_date", gte: { txn_date: from }, lte: { txn_date: to }, inList: { category: ["expense", "other_income"] } });
+  const sales = useList("sales_docs", { select: "id,project_id,subtotal,tax_amount,adjustment,total,doc_date,status,is_void", eq: { doc_type: "invoice" }, gte: { doc_date: from }, lte: { doc_date: to }, enabled: basis === "invoiced" });
+  const rcpts = useList("v_project_receipts", { select: "project_id,amount,txn_date,transaction_id", gte: { txn_date: from }, lte: { txn_date: to }, order: [{ col: "txn_date" }], enabled: basis === "received" });
+  const expIds = (tx.data ?? []).filter(t => t.category === "expense" && !t.is_void).map(t => t.id);
+  const expTax = useList("expense_items", { select: "transaction_id,tax", inList: { transaction_id: expIds }, enabled: gstMode === "excl" && expIds.length > 0 });
   const bills = useList("v_bill_balances", { select: "id,bill_type,project_id,subtotal,tax_amount,total,retention,other_deductions,is_void,bill_date,balance", gte: { bill_date: from }, lte: { bill_date: to } });
   const wages = useList("v_wage_lines", { select: "id,project_id,wage,day_value,work_date", gte: { work_date: from }, lte: { work_date: to } });
   const adj = useList("wage_adjustments", { select: "id,project_id,kind,amount,adj_date", gte: { adj_date: from }, lte: { adj_date: to } });
   const adv = useList("v_transactions", { select: "id,amount,is_void,txn_date", eq: { category: "labour_advance" }, gte: { txn_date: from }, lte: { txn_date: to } });
   const lab = useList("v_labour_balances", { select: "employee_id,balance", order: [{ col: "employee_id" }] });
-  const loading = [tx, bills, wages, adj, projects, adv, lab].some(q => q.isLoading);
+  const loading = [tx, bills, wages, adj, projects, adv, lab, sales, rcpts, expTax].some(q => q.isLoading && q.fetchStatus !== "idle");
   const rows = useMemo(() => {
+    const taxOf = new Map<string, number>();
+    for (const i of expTax.data ?? []) taxOf.set(i.transaction_id, (taxOf.get(i.transaction_id) ?? 0) + n(i.tax));
     const m = new Map<string, Row>();
     const get = (id: string | null) => { const k = id ?? "none"; if (!m.has(k)) { const p = (projects.data ?? []).find(x => x.id === id); m.set(k, { id: k, name: p ? `${p.name}` : "Company overhead (no project)", code: p?.code ?? "", kind: p?.kind ?? "office", contract: n((fin.data ?? []).find(f => f.project_id === id)?.contract_value), income: 0, material: 0, contractor: 0, labour: 0, expense: 0 }); } return m.get(k)!; };
-    for (const t of tx.data ?? []) { if (t.is_void) continue; const r = get(t.project_id); if (t.category === "expense") r.expense += n(t.amount); else r.income += n(t.amount); }
+    for (const t of tx.data ?? []) { if (t.is_void) continue; const r = get(t.project_id); if (t.category === "expense") r.expense += n(t.amount) - (gstMode === "excl" ? taxOf.get(t.id) ?? 0 : 0); else r.income += n(t.amount); }
+    // income: invoices (accrual, like Zoho) or cash received
+    if (basis === "invoiced") for (const d of sales.data ?? []) { if (d.is_void || d.status === "draft") continue; const r = get(d.project_id); r.income += gstMode === "excl" ? n(d.subtotal) + n(d.adjustment) : n(d.total); }
+    else for (const x of rcpts.data ?? []) { const r = get(x.project_id); r.income += n(x.amount); }
     // costs on accrual: gross bill value (retention is still a cost, just paid later)
-    for (const b of bills.data ?? []) { if (b.is_void) continue; const r = get(b.project_id); const v = n(b.subtotal) + n(b.tax_amount) - n(b.other_deductions); if (b.bill_type === "supplier") r.material += v; else r.contractor += v; }
+    for (const b of bills.data ?? []) { if (b.is_void) continue; const r = get(b.project_id); const v = n(b.subtotal) + (gstMode === "excl" ? 0 : n(b.tax_amount)) - n(b.other_deductions); if (b.bill_type === "supplier") r.material += v; else r.contractor += v; }
     for (const w of wages.data ?? []) { const r = get(w.project_id); r.wages = n(r.wages) + n(w.wage); r.labour += n(w.wage); }
     // transport allowance etc. (less deductions): its own column, still part of labour cost
     for (const a of adj.data ?? []) { const r = get(a.project_id); const v = a.kind === "allowance" ? n(a.amount) : -n(a.amount); r.allow = n(r.allow) + v; r.labour += v; }
     return [...m.values()].map(r => ({ ...r, cost: r.material + r.contractor + r.labour + r.expense, profit: r.income - (r.material + r.contractor + r.labour + r.expense) } as Row))
       .filter(r => r.income || r.material || r.contractor || r.labour || r.expense)
       .sort((a, b) => (a.kind === "office" ? 1 : 0) - (b.kind === "office" ? 1 : 0) || b.income - a.income);
-  }, [tx.data, bills.data, wages.data, adj.data, projects.data, fin.data]);
+  }, [tx.data, bills.data, wages.data, adj.data, projects.data, fin.data, sales.data, rcpts.data, expTax.data, basis, gstMode]);
   if (loading) return <Loading />;
   const sites = rows.filter(r => r.kind !== "office");
   const office = rows.filter(r => r.kind === "office");
@@ -203,7 +244,7 @@ function PnL({ from, to, setCsv }: P) {
       <RTable rows={sites} setCsv={setCsv} empty="No income or cost in this period"
         cols={[
           { h: "Project", v: r => r.code ? `${r.name} (${r.code})` : r.name, bold: true },
-          { h: "Received from client", v: r => r.income, money: true, total: true },
+          { h: basis === "invoiced" ? `Sales (invoiced${gstMode === "excl" ? ", excl. GST" : ", incl. GST"})` : "Received from client", v: r => r.income, money: true, total: true },
           { h: "Material", v: r => r.material, money: true, total: true },
           { h: "Contractors", v: r => r.contractor, money: true, total: true },
           { h: "Labour (wages)", v: r => n(r.wages), money: true, total: true },
@@ -212,6 +253,7 @@ function PnL({ from, to, setCsv }: P) {
           { h: "Total cost", v: r => r.cost, money: true, total: true },
           { h: "Profit / loss", v: r => r.profit, money: true, total: true, bold: true, cls: r => r.profit < 0 ? "text-red-600" : "text-emerald-700" },
           { h: "Margin", v: r => r.income ? `${Math.round(r.profit / r.income * 100)}%` : "—", num: false },
+          { h: "Contract value", v: r => r.contract || null, money: true },
         ]} />
       <div className="flex flex-col gap-6 border-t border-slate-200 p-6 text-sm md:flex-row md:items-start md:justify-between">
       <div className="max-w-md rounded-lg border border-amber-200 bg-amber-50/60 p-4">
@@ -224,7 +266,10 @@ function PnL({ from, to, setCsv }: P) {
         <div className="flex justify-between"><span>Profit from sites</span><span className="tabular-nums">{inr(siteProfit)}</span></div>
         <div className="flex justify-between"><span>Less: Head office & overhead (net)</span><span className="tabular-nums">− {inr(officeCost)}</span></div>
         <div className={cx("flex justify-between border-t border-slate-300 pt-2 text-base font-semibold", siteProfit - officeCost < 0 ? "text-red-600" : "text-emerald-700")}><span>Net profit / loss</span><span className="tabular-nums">{inr(siteProfit - officeCost)}</span></div>
-        <div className="pt-2 text-xs text-ink-500">Income is cash received from clients in the period. Material and contractor costs are bills dated in the period (including GST and retention). Labour is wages earned from attendance (split by site when a worker works at two sites in a day); transport and other allowances are shown separately. MD investment, drawings and transfers are not income or cost.</div>
+        <div className="pt-2 text-xs text-ink-500">{basis === "invoiced"
+          ? <>Income is invoices dated in the period (sent, not void; drafts left out){gstMode === "excl" ? ", without GST — GST collected belongs to the government. Costs are also without the GST you can claim back" : ", with GST"}. </>
+          : <>Income is money received from customers in the period (incl. TDS deducted by them; including GST). </>}
+          Material and contractor costs are bills dated in the period (including retention). Labour is wages earned from attendance (split by site when a worker works at two sites in a day); transport and other allowances are shown separately. MD investment, drawings and transfers are not income or cost.</div>
       </div>
       </div>
     </div>
@@ -402,48 +447,201 @@ function GstSummary({ from, to, project, setCsv }: P) {
   const exps = useList("v_transactions", { select: "id,txn_date,project_id,is_void", eq: { category: "expense", project_id: project || undefined }, gte: { txn_date: from }, lte: { txn_date: to } });
   const eids = (exps.data ?? []).filter(e => !e.is_void).map(e => e.id);
   const eitems = useList("expense_items", { select: "id,transaction_id,gst_percent,amount,tax", inList: { transaction_id: eids }, enabled: eids.length > 0 });
-  const ebills = useList("expense_bills", { select: "transaction_id,gst_type", inList: { transaction_id: eids }, enabled: eids.length > 0 });
-  const loading = [bills, btypes, bitems, exps, eitems, ebills].some(q => q.isLoading && q.fetchStatus !== "idle");
-  const { rows, bySource } = useMemo(() => {
+  const ebills = useList("expense_bills", { select: "transaction_id,gst_type", inList: { transaction_id: eids }, order: [{ col: "transaction_id" }], enabled: eids.length > 0 });
+  const invs = useInvoices(from, to, project, "");
+  const iids = (invs.data ?? []).map(d => d.id);
+  const iitems = useList("sales_doc_items", { select: "id,doc_id,qty,rate,discount_percent,gst_percent,amount,tax", inList: { doc_id: iids }, enabled: iids.length > 0 });
+  const loading = [bills, btypes, bitems, exps, eitems, ebills, invs, iitems].some(q => q.isLoading && q.fetchStatus !== "idle");
+  const { rows, bySource, net } = useMemo(() => {
     const m = new Map<string, Row>(); const src = new Map<string, Row>();
-    const add = (date: string, source: string, rate: number, taxable: number, tax: number, type: string) => {
-      const month = date.slice(0, 7); const k = `${month}|${rate}`;
+    const net = { out: { cgst: 0, sgst: 0, igst: 0 }, in: { cgst: 0, sgst: 0, igst: 0 } };
+    const add = (side: "out" | "in", date: string, source: string, rate: number, taxable: number, tax: number, type: string) => {
+      const month = date.slice(0, 7); const k = `${side}|${month}|${rate}`;
       const sp = gstSplit(tax, type);
-      const r = m.get(k) ?? { month, rate, taxable: 0, cgst: 0, sgst: 0, igst: 0, gst: 0 };
+      const r = m.get(k) ?? { side, month, rate, taxable: 0, cgst: 0, sgst: 0, igst: 0, gst: 0 };
       r.taxable += taxable; r.cgst += sp.cgst; r.sgst += sp.sgst; r.igst += sp.igst; r.gst += tax; m.set(k, r);
-      const s2 = src.get(source) ?? { source, taxable: 0, cgst: 0, sgst: 0, igst: 0, gst: 0 };
+      const s2 = src.get(source) ?? { side, source, taxable: 0, cgst: 0, sgst: 0, igst: 0, gst: 0 };
       s2.taxable += taxable; s2.cgst += sp.cgst; s2.sgst += sp.sgst; s2.igst += sp.igst; s2.gst += tax; src.set(source, s2);
+      net[side].cgst += sp.cgst; net[side].sgst += sp.sgst; net[side].igst += sp.igst;
     };
+    for (const i of iitems.data ?? []) {
+      const d = (invs.data ?? []).find(x => x.id === i.doc_id); if (!d || n(i.gst_percent) === 0) continue;
+      add("out", d.doc_date, "Sales invoices", n(i.gst_percent), n(i.amount), n(i.tax), d.gst_type);
+    }
     for (const i of bitems.data ?? []) {
       const b = (bills.data ?? []).find(x => x.id === i.bill_id); if (!b || n(i.gst_percent) === 0) continue;
-      add(b.bill_date, b.bill_type === "supplier" ? "Supplier bills" : "Contractor bills", n(i.gst_percent), n(i.amount), n(i.tax), (btypes.data ?? []).find(x => x.id === b.id)?.gst_type ?? "intra");
+      add("in", b.bill_date, b.bill_type === "supplier" ? "Supplier bills" : "Contractor bills", n(i.gst_percent), n(i.amount), n(i.tax), (btypes.data ?? []).find(x => x.id === b.id)?.gst_type ?? "intra");
     }
     for (const i of eitems.data ?? []) {
       const e = (exps.data ?? []).find(x => x.id === i.transaction_id); if (!e || n(i.gst_percent) === 0) continue;
-      add(e.txn_date, "Expenses (shop bills)", n(i.gst_percent), n(i.amount), n(i.tax), (ebills.data ?? []).find(x => x.transaction_id === e.id)?.gst_type ?? "intra");
+      add("in", e.txn_date, "Expenses (shop bills)", n(i.gst_percent), n(i.amount), n(i.tax), (ebills.data ?? []).find(x => x.transaction_id === e.id)?.gst_type ?? "intra");
     }
-    return { rows: [...m.values()].sort((a, b) => a.month.localeCompare(b.month) || a.rate - b.rate), bySource: [...src.values()] };
-  }, [bills.data, btypes.data, bitems.data, exps.data, eitems.data, ebills.data]);
+    return { rows: [...m.values()].sort((a, b) => (a.side === b.side ? 0 : a.side === "out" ? -1 : 1) || a.month.localeCompare(b.month) || a.rate - b.rate), bySource: [...src.values()], net };
+  }, [bills.data, btypes.data, bitems.data, exps.data, eitems.data, ebills.data, invs.data, iitems.data]);
   if (loading) return <Loading />;
   const monthName = (m: string) => parseISO(m + "-01").toLocaleDateString("en-IN", { month: "long", year: "numeric" });
+  const pay = { cgst: r2(net.out.cgst - net.in.cgst), sgst: r2(net.out.sgst - net.in.sgst), igst: r2(net.out.igst - net.in.igst) };
   return (
     <div>
-      <RTable rows={rows} setCsv={setCsv} empty="No GST on bills or expenses in this period"
-        cols={[{ h: "Month", v: r => monthName(r.month), bold: true }, { h: "GST rate", v: r => `${r.rate}%` }, { h: "Taxable value", v: r => r.taxable, money: true, total: true },
-          { h: "CGST", v: r => r.cgst, money: true, total: true }, { h: "SGST", v: r => r.sgst, money: true, total: true }, { h: "IGST", v: r => r.igst, money: true, total: true },
-          { h: "Total GST", v: r => r.gst, money: true, total: true, bold: true }]} />
-      {bySource.length > 0 && (
-        <div className="border-t border-slate-200 px-6 py-4">
+      <RTable rows={rows} setCsv={setCsv} empty="No GST on sales, bills or expenses in this period" rowCls={r => r.side === "out" ? "bg-emerald-50/40" : undefined}
+        cols={[{ h: "GST", v: r => r.side === "out" ? "Output (sales)" : "Input (purchases)", bold: true }, { h: "Month", v: r => monthName(r.month) }, { h: "GST rate", v: r => `${r.rate}%` },
+          { h: "Taxable value", v: r => r.taxable, money: true }, { h: "CGST", v: r => r.cgst, money: true }, { h: "SGST", v: r => r.sgst, money: true }, { h: "IGST", v: r => r.igst, money: true },
+          { h: "Total GST", v: r => r.gst, money: true, bold: true }]} />
+      <div className="grid gap-6 border-t border-slate-200 px-6 py-4 lg:grid-cols-2">
+        <div>
           <div className="mb-2 text-sm font-semibold">By source</div>
-          <table className="w-full max-w-3xl text-[13px]">
+          <table className="w-full text-[13px]">
             <thead><tr className="bg-slate-50"><th className="th">Source</th><th className="th text-right">Taxable</th><th className="th text-right">CGST</th><th className="th text-right">SGST</th><th className="th text-right">IGST</th><th className="th text-right">Total GST</th></tr></thead>
             <tbody>{bySource.map(r => <tr key={r.source} className="border-t border-slate-100"><td className="px-3 py-2">{r.source}</td>{["taxable", "cgst", "sgst", "igst", "gst"].map(k => <td key={k} className="px-3 py-2 text-right tabular-nums">{inr(r[k])}</td>)}</tr>)}</tbody>
           </table>
         </div>
-      )}
-      <div className="px-6 pb-4 text-xs text-ink-500">Input GST paid on supplier bills, contractor bills and expense shop bills, by bill date. Lines at 0% GST (e.g. transport) are left out. Use it with your accountant for GST returns; costs in the P&L stay GST-inclusive.</div>
+        <div className="rounded-lg border border-slate-200 p-4 text-sm">
+          <div className="mb-2 font-semibold">GST to pay for the period (output − input credit)</div>
+          <table className="w-full"><thead><tr><th className="th" /><th className="th text-right">CGST</th><th className="th text-right">SGST</th><th className="th text-right">IGST</th></tr></thead>
+            <tbody>
+              <tr><td className="px-3 py-1.5">Output GST on sales</td>{(["cgst", "sgst", "igst"] as const).map(k => <td key={k} className="px-3 py-1.5 text-right tabular-nums">{inr(net.out[k])}</td>)}</tr>
+              <tr><td className="px-3 py-1.5">Less: input GST credit</td>{(["cgst", "sgst", "igst"] as const).map(k => <td key={k} className="px-3 py-1.5 text-right tabular-nums">− {inr(net.in[k])}</td>)}</tr>
+              <tr className="border-t border-slate-300 font-semibold"><td className="px-3 py-1.5">Net</td>{(["cgst", "sgst", "igst"] as const).map(k => <td key={k} className={cx("px-3 py-1.5 text-right tabular-nums", pay[k] < 0 && "text-emerald-700")}>{inr(pay[k])}</td>)}</tr>
+            </tbody></table>
+          <div className={cx("mt-3 flex justify-between border-t border-slate-200 pt-2 text-base font-semibold", pay.cgst + pay.sgst + pay.igst < 0 && "text-emerald-700")}>
+            <span>{pay.cgst + pay.sgst + pay.igst >= 0 ? "Approx. GST payable" : "Input credit carried forward"}</span><span className="tabular-nums">{inr(Math.abs(pay.cgst + pay.sgst + pay.igst))}</span></div>
+          <div className="mt-2 text-xs text-ink-500">An estimate to discuss with your auditor before filing GSTR-3B: IGST credit is set off first against IGST, then CGST and SGST; eligibility of input credit (e.g. blocked credits) is not checked here.</div>
+        </div>
+      </div>
+      <div className="px-6 pb-4 text-xs text-ink-500">Output GST: sent sales invoices by invoice date (drafts and void left out). Input GST: supplier bills, contractor bills and expense shop bills by bill date. Lines at 0% GST are left out.</div>
     </div>
   );
+}
+
+// ---- sales -----------------------------------------------------------------
+function useInvoices(from: string, to: string, project: string, customer: string) {
+  const q = useList("v_sales_docs", { select: "id,doc_no,doc_date,due_date,customer_id,customer_name,customer_gstin,place_of_supply,gst_type,project_code,project_id,subtotal,tax_amount,adjustment,total,paid,balance_due,display_status,status,is_void,reference_no",
+    eq: { doc_type: "invoice", project_id: project || undefined, customer_id: customer || undefined }, gte: { doc_date: from }, lte: { doc_date: to }, order: [{ col: "doc_date" }, { col: "doc_no" }] });
+  return { ...q, data: q.data?.filter(d => !d.is_void && d.status !== "draft") };
+}
+
+function SalesByCustomer({ from, to, project, customer, setCsv }: P) {
+  const invs = useInvoices(from, to, project, customer);
+  if (invs.isLoading) return <Loading />;
+  const m = new Map<string, Row>();
+  for (const d of invs.data ?? []) {
+    const r = m.get(d.customer_id) ?? { name: d.customer_name, count: 0, sales: 0, gst: 0, total: 0, due: 0 };
+    r.count++; r.sales += n(d.subtotal) + n(d.adjustment); r.gst += n(d.tax_amount); r.total += n(d.total); r.due += n(d.balance_due); m.set(d.customer_id, r);
+  }
+  return <RTable rows={[...m.values()].sort((a, b) => b.total - a.total)} setCsv={setCsv} empty="No invoices in this period"
+    cols={[{ h: "Customer", v: r => r.name, bold: true }, { h: "Invoices", v: r => r.count, num: true, total: true }, { h: "Sales (excl. GST)", v: r => r.sales, money: true, total: true },
+      { h: "GST", v: r => r.gst, money: true, total: true }, { h: "Sales with tax", v: r => r.total, money: true, total: true, bold: true }, { h: "Still due", v: r => r.due, money: true, total: true }]} />;
+}
+
+function SalesByItem({ from, to, project, customer, setCsv }: P) {
+  const invs = useInvoices(from, to, project, customer);
+  const ids = (invs.data ?? []).map(d => d.id);
+  const items = useList("sales_doc_items", { select: "id,doc_id,name,hsn,unit,qty,rate,discount_percent,gst_percent,amount,tax", inList: { doc_id: ids }, enabled: ids.length > 0 });
+  if (invs.isLoading || (items.isLoading && items.fetchStatus !== "idle")) return <Loading />;
+  const m = new Map<string, Row>();
+  for (const i of items.data ?? []) {
+    const k = `${i.name.trim().toLowerCase()}|${i.unit ?? ""}`;
+    const r = m.get(k) ?? { name: i.name, hsn: i.hsn, unit: i.unit, qty: 0, amount: 0, tax: 0 };
+    r.qty += n(i.qty); r.amount += n(i.amount); r.tax += n(i.tax); if (!r.hsn && i.hsn) r.hsn = i.hsn; m.set(k, r);
+  }
+  return <RTable rows={[...m.values()].sort((a, b) => b.amount - a.amount)} setCsv={setCsv} empty="No items sold in this period"
+    cols={[{ h: "Item", v: r => r.name, bold: true }, { h: "HSN/SAC", v: r => r.hsn ?? "" }, { h: "Quantity sold", v: r => `${qty(r.qty)} ${r.unit ?? ""}` },
+      { h: "Amount (excl. GST)", v: r => r.amount, money: true, total: true }, { h: "Average price", v: r => r.qty ? r2(r.amount / r.qty) : 0, money: true },
+      { h: "GST", v: r => r.tax, money: true, total: true }, { h: "With tax", v: r => r.amount + r.tax, money: true, total: true }]} />;
+}
+
+function SalesRegister({ from, to, project, customer, detail, setCsv }: P) {
+  const invs = useInvoices(from, to, project, customer);
+  const ids = (invs.data ?? []).map(d => d.id);
+  const items = useList("sales_doc_items", { select: "id,doc_id,name,hsn,unit,qty,rate,discount_percent,gst_percent,amount,tax", inList: { doc_id: ids }, enabled: detail && ids.length > 0 });
+  if (invs.isLoading || (items.isLoading && items.fetchStatus !== "idle")) return <Loading />;
+  if (detail) {
+    const m = new Map<string, Row>();
+    for (const i of items.data ?? []) {
+      const d = (invs.data ?? []).find(x => x.id === i.doc_id)!;
+      const k = `${i.hsn ?? ""}|${n(i.gst_percent)}|${i.unit ?? ""}`;
+      const r = m.get(k) ?? { hsn: i.hsn ?? "", rate: n(i.gst_percent), unit: i.unit ?? "", qty: 0, taxable: 0, cgst: 0, sgst: 0, igst: 0 };
+      const sp = gstSplit(n(i.tax), d.gst_type);
+      r.qty += n(i.qty); r.taxable += n(i.amount); r.cgst += sp.cgst; r.sgst += sp.sgst; r.igst += sp.igst; m.set(k, r);
+    }
+    const rows = [...m.values()].sort((a, b) => a.hsn.localeCompare(b.hsn) || a.rate - b.rate);
+    return <div>
+      <RTable rows={rows} setCsv={setCsv} empty="No invoices in this period"
+        cols={[{ h: "HSN/SAC", v: r => r.hsn || "(missing)", bold: true, cls: r => r.hsn ? undefined : "text-red-600" }, { h: "UQC", v: r => r.unit }, { h: "Total quantity", v: r => r.qty, num: true },
+          { h: "Rate", v: r => `${r.rate}%` }, { h: "Taxable value", v: r => r.taxable, money: true, total: true }, { h: "IGST", v: r => r.igst, money: true, total: true },
+          { h: "CGST", v: r => r.cgst, money: true, total: true }, { h: "SGST", v: r => r.sgst, money: true, total: true }, { h: "Total value", v: r => r.taxable + r.cgst + r.sgst + r.igst, money: true, total: true }]} />
+      {rows.some(r => !r.hsn) && <div className="px-6 py-3 text-xs text-red-600">Some lines have no HSN/SAC. Add it on the item (Sales → Items) and edit those invoices.</div>}
+    </div>;
+  }
+  const rows = invs.data ?? [];
+  const noGstin = rows.filter(d => !d.customer_gstin).length;
+  return <div>
+    <RTable rows={rows} setCsv={setCsv} empty="No invoices in this period"
+      cols={[{ h: "Date", v: r => fmtDate(r.doc_date) }, { h: "Invoice#", v: r => r.doc_no, bold: true }, { h: "Customer", v: r => r.customer_name },
+        { h: "GSTIN", v: r => r.customer_gstin ?? "" }, { h: "Type", v: r => r.customer_gstin ? "B2B" : "B2C" }, { h: "Place of supply", v: r => stateLabel(r.place_of_supply) },
+        { h: "Project", v: r => r.project_code ?? "" },
+        { h: "Taxable value", v: r => n(r.subtotal), money: true, total: true },
+        { h: "CGST", v: r => gstSplit(r.tax_amount, r.gst_type).cgst, money: true, total: true }, { h: "SGST", v: r => gstSplit(r.tax_amount, r.gst_type).sgst, money: true, total: true },
+        { h: "IGST", v: r => gstSplit(r.tax_amount, r.gst_type).igst, money: true, total: true }, { h: "Round off / adj.", v: r => n(r.adjustment) || null, money: true, total: true },
+        { h: "Invoice total", v: r => n(r.total), money: true, total: true, bold: true }, { h: "Balance due", v: r => n(r.balance_due), money: true, total: true },
+        { h: "Status", v: r => STATUS_LABEL[r.display_status] ?? r.display_status }]} />
+    {noGstin > 0 && <div className="px-6 py-3 text-xs text-ink-500">{noGstin} invoice(s) to customers without a GSTIN are shown as B2C.</div>}
+  </div>;
+}
+
+function PaymentsReceived({ from, to, project, customer, setCsv }: P) {
+  const list = useList("v_transactions", { eq: { category: "client_receipt", party_id: customer || undefined, project_id: project || undefined }, gte: { txn_date: from }, lte: { txn_date: to }, order: [{ col: "txn_date" }, { col: "txn_no" }] });
+  if (list.isLoading) return <Loading />;
+  return <RTable rows={(list.data ?? []).filter(t => !t.is_void)} setCsv={setCsv} empty="No payments received in this period"
+    cols={[{ h: "Date", v: r => fmtDate(r.txn_date) }, { h: "Payment#", v: r => r.txn_no, bold: true }, { h: "Customer", v: r => r.party_name ?? r.project_name ?? "" },
+      { h: "Reference", v: r => r.reference ?? "" }, { h: "Mode", v: r => MODE_LABEL[r.mode] }, { h: "Deposit to", v: r => r.account_name }, { h: "Invoices", v: r => r.invoice_nos ?? "Advance" },
+      { h: "Amount received", v: r => n(r.amount), money: true, total: true, bold: true }, { h: "TDS", v: r => n(r.tds_amount) || null, money: true, total: true },
+      { h: "Unused (credit)", v: r => n(r.unapplied) || null, money: true, total: true }]} />;
+}
+
+function CustomerBalances({ setCsv }: P) {
+  const list = useList("v_customer_balances", { order: [{ col: "name" }] });
+  if (list.isLoading) return <Loading />;
+  return <RTable rows={(list.data ?? []).filter(r => n(r.total_invoiced) || n(r.total_received) || n(r.unused_credits))} setCsv={setCsv} empty="No customer activity yet"
+    cols={[{ h: "Customer", v: r => r.name, bold: true }, { h: "GSTIN", v: r => r.gstin ?? "" }, { h: "Invoiced", v: r => n(r.total_invoiced), money: true, total: true },
+      { h: "Received (incl. TDS)", v: r => n(r.total_received) + n(r.total_tds), money: true, total: true }, { h: "Invoice balance", v: r => n(r.receivables), money: true, total: true },
+      { h: "Overdue", v: r => n(r.overdue) || null, money: true, total: true, cls: () => "text-red-600" }, { h: "Unused credits", v: r => n(r.unused_credits) || null, money: true, total: true },
+      { h: "Net balance", v: r => n(r.receivables) - n(r.unused_credits), money: true, total: true, bold: true }]} />;
+}
+
+function ArAgeing({ customer, detail, setCsv }: P) {
+  const list = useList("v_sales_docs", { select: "id,doc_no,doc_date,due_date,customer_id,customer_name,balance_due,total,status,is_void,project_code", eq: { doc_type: "invoice", customer_id: customer || undefined }, order: [{ col: "due_date" }] });
+  if (list.isLoading) return <Loading />;
+  const today = todayISO();
+  const days = (d: string) => Math.round((parseISO(today).getTime() - parseISO(d).getTime()) / 86400000);
+  const bucket = (d: Row) => { const x = days(d.due_date ?? d.doc_date); return x <= 0 ? "current" : x <= 15 ? "b15" : x <= 30 ? "b30" : x <= 45 ? "b45" : "b45p"; };
+  const open = (list.data ?? []).filter(d => !d.is_void && d.status !== "draft" && n(d.balance_due) > 0.001);
+  const B: [string, string][] = [["current", "Current"], ["b15", "1-15 days"], ["b30", "16-30 days"], ["b45", "31-45 days"], ["b45p", "> 45 days"]];
+  if (detail) return <RTable rows={open.map(d => ({ ...d, age: Math.max(0, days(d.due_date ?? d.doc_date)), b: bucket(d) }))} setCsv={setCsv} empty="Nothing due"
+    cols={[{ h: "Customer", v: r => r.customer_name, bold: true }, { h: "Invoice#", v: r => r.doc_no }, { h: "Date", v: r => fmtDate(r.doc_date) }, { h: "Due date", v: r => fmtDate(r.due_date) },
+      { h: "Project", v: r => r.project_code ?? "" }, { h: "Days overdue", v: r => r.age || "—" }, { h: "Bucket", v: r => B.find(b => b[0] === r.b)![1] },
+      { h: "Invoice total", v: r => n(r.total), money: true, total: true }, { h: "Balance due", v: r => n(r.balance_due), money: true, total: true, bold: true }]} />;
+  const m = new Map<string, Row>();
+  for (const d of open) { const r = m.get(d.customer_id) ?? { name: d.customer_name, current: 0, b15: 0, b30: 0, b45: 0, b45p: 0, total: 0 }; r[bucket(d)] += n(d.balance_due); r.total += n(d.balance_due); m.set(d.customer_id, r); }
+  return <RTable rows={[...m.values()].sort((a, b) => b.total - a.total)} setCsv={setCsv} empty="Nothing due"
+    cols={[{ h: "Customer", v: r => r.name, bold: true }, ...B.map(([k, l]) => ({ h: l, v: (r: Row) => n(r[k]) || null, money: true, total: true, cls: () => k === "current" ? undefined : "text-red-600" })),
+      { h: "Total", v: r => r.total, money: true, total: true, bold: true }]} />;
+}
+
+function CustomerStatementR({ from, to, customer, setCsv }: P) {
+  const docs = useList("v_sales_docs", { select: "id,doc_type,doc_no,doc_date,due_date,total,status,is_void,project_code", eq: { customer_id: customer, doc_type: "invoice" }, enabled: !!customer });
+  const pays = useList("v_transactions", { select: "id,txn_no,txn_date,amount,tds_amount,invoice_nos,is_void", eq: { category: "client_receipt", party_id: customer }, enabled: !!customer });
+  useEffect(() => { if (!customer) setCsv(null); }, [customer, setCsv]);
+  if (!customer) return <Empty title="Choose a customer" hint="Pick the customer above to see their statement of accounts." />;
+  if (docs.isLoading || pays.isLoading) return <Loading />;
+  const all = statementLines(docs.data ?? [], pays.data ?? []);
+  const opening = r2(all.filter(l => l.date < from).reduce((s, l) => s + l.debit - l.credit, 0));
+  let bal = opening;
+  const rows = [{ date: from, type: "Opening balance", ref: "", details: "", debit: opening, credit: 0, bal: opening },
+    ...all.filter(l => l.date >= from && l.date <= to).map(l => { bal = r2(bal + l.debit - l.credit); return { ...l, bal }; })];
+  return <RTable rows={rows} setCsv={setCsv}
+    cols={[{ h: "Date", v: r => fmtDate(r.date) }, { h: "Transaction", v: r => r.type, bold: true }, { h: "Ref", v: r => r.ref }, { h: "Details", v: r => r.details },
+      { h: "Amount", v: r => r.debit || null, money: true }, { h: "Payments", v: r => r.credit || null, money: true }, { h: "Balance", v: r => r.bal, money: true, bold: true }]} />;
 }
 
 function ContractorWO({ project, setCsv }: P) {

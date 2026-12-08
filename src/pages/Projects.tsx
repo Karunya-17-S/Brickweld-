@@ -83,7 +83,7 @@ export function ProjectDetailPage() {
           {can.editMasters(role) && <button className="btn-secondary" onClick={() => openForm("project", { initial: p })}><Pencil className="h-4 w-4" /> Edit</button>}
         </>}>
         <Tabs value={tab} onChange={setTab} tabs={[
-          { key: "overview", label: "Overview" }, { key: "quotations", label: "Quotations", hidden: !fin }, { key: "receipts", label: "Client receipts", hidden: !fin },
+          { key: "overview", label: "Overview" }, { key: "sales", label: "Invoices & quotes", hidden: !fin || p.kind === "office" }, { key: "receipts", label: "Payments received", hidden: !fin }, { key: "quotations", label: "Variations", hidden: !fin },
           { key: "labour", label: "Labour" }, { key: "materials", label: "Materials" }, { key: "contractors", label: "Contractors", hidden: !fin },
           { key: "expenses", label: "Expenses", hidden: !fin }, { key: "transactions", label: "All money", hidden: !fin },
         ]} />
@@ -94,7 +94,7 @@ export function ProjectDetailPage() {
             <>
               <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
                 <Stat label="Contract value" value={inrCompact(sum.contract_value)} sub={n(sum.variations) ? `incl. variations ${inrCompact(sum.variations)}` : "base contract"} />
-                <Stat label="Received" value={inrCompact(sum.received)} tone="green" sub={`To receive ${inrCompact(sum.receivable)}`} />
+                <Stat label="Received" value={inrCompact(sum.received)} tone="green" sub={`Invoiced ${inrCompact(sum.invoiced)} · due ${inrCompact(sum.invoice_balance)}`} />
                 <Stat label="Cost so far" value={inrCompact(sum.total_cost)} sub={`Bills pending ${inrCompact(sum.bills_pending)}`} />
                 <Stat label="Profit (contract − cost)" value={inrCompact(profit)} tone={profit >= 0 ? "green" : "red"} sub={n(sum.contract_value) > 0 ? `${(profit / n(sum.contract_value) * 100).toFixed(1)}% margin` : "Set a contract value"} />
                 <Stat label="Cash position" value={inrCompact(n(sum.received) - n(sum.total_cost) + n(sum.bills_pending))} tone="blue" sub="Received − paid out" />
@@ -116,6 +116,7 @@ export function ProjectDetailPage() {
         </div>
       )}
       {tab === "quotations" && <VariationsTab projectId={id} />}
+      {tab === "sales" && <SalesTab projectId={id} />}
       {tab === "receipts" && <TxnTab projectId={id} categories={["client_receipt"]} action={<button className="btn-primary" onClick={() => openForm("receipt", { projectId: id })}>Receive payment</button>} />}
       {tab === "labour" && <LabourTab projectId={id} fin={fin} />}
       {tab === "materials" && <MaterialsTab projectId={id} fin={fin} />}
@@ -261,5 +262,32 @@ export function BillsTable({ rows, loading, onOpen }: { rows: Row[] | undefined;
         { key: "due_date", header: "Due", render: r => fmtDate(r.due_date) },
         { key: "status", header: "Status", render: r => <StatusBadge status={r.status} /> },
       ]} emptyTitle="No bills" />
+  );
+}
+
+function SalesTab({ projectId }: { projectId: string }) {
+  const { openForm } = useForms();
+  const nav = useNavigate();
+  const list = useList("v_sales_docs", { eq: { project_id: projectId }, order: [{ col: "doc_date", asc: false }] });
+  const label: Record<string, string> = { quote: "Quote", sales_order: "Sales order", invoice: "Invoice" };
+  const tab: Record<string, string> = { quote: "quotes", sales_order: "orders", invoice: "invoices" };
+  return (
+    <div>
+      <div className="flex flex-wrap justify-end gap-2 px-6 pt-3">
+        <button className="btn-secondary" onClick={() => openForm("salesdoc", { docType: "quote", projectId })}>+ Quote</button>
+        <button className="btn-secondary" onClick={() => openForm("salesdoc", { docType: "sales_order", projectId })}>+ Sales order</button>
+        <button className="btn-primary" onClick={() => openForm("salesdoc", { docType: "invoice", projectId })}>+ Invoice</button>
+      </div>
+      <DataTable rows={list.data} loading={list.isLoading} exportName="project_sales" onRowClick={r => nav(`/sales?tab=${tab[r.doc_type]}&id=${r.id}`)}
+        cols={[
+          { key: "doc_date", header: "Date", render: r => fmtDate(r.doc_date), value: r => r.doc_date },
+          { key: "doc_type", header: "Type", value: r => label[r.doc_type] },
+          { key: "doc_no", header: "Number", render: r => <span className="link font-medium">{r.doc_no}</span> },
+          { key: "customer_name", header: "Customer" },
+          { key: "display_status", header: "Status", render: r => <StatusBadge status={r.display_status} /> },
+          { key: "total", header: "Amount", money: true, value: r => r.is_void ? 0 : n(r.total) },
+          { key: "balance_due", header: "Balance due", money: true, total: true },
+        ]} emptyTitle="No invoices or quotes for this project" emptyHint="Invoices raised here count as this project's income in the P&L." />
+    </div>
   );
 }

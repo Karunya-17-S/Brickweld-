@@ -12,6 +12,13 @@ export function gstTypeFor(companyGstin?: string | null, partyGstin?: string | n
   return /^\d\d$/.test(a) && /^\d\d$/.test(b) && a !== b ? "inter" : "intra";
 }
 
+/** The company's GST state code (from its GSTIN, else Settings, else Tamil Nadu 33). */
+export function useCompanyState() {
+  const s = useList("company_settings", { select: "id,gstin,state_code", order: [{ col: "id" }] });
+  const r = s.data?.[0];
+  return (/^\d\d/.test(r?.gstin ?? "") ? String(r!.gstin).slice(0, 2) : r?.state_code) || "33";
+}
+
 export function useCompanyGstin() {
   const s = useList("company_settings", { select: "id,gstin", order: [{ col: "id" }] });
   return (s.data?.[0]?.gstin as string | undefined) ?? "";
