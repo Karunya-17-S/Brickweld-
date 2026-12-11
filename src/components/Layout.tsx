@@ -8,17 +8,19 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth, ROLE_LABEL } from "@/lib/auth";
 import { NAV_BY_ROLE, can, type NavKey } from "@/lib/perms";
 import { supabase } from "@/lib/supabase";
-import { rpc, type Row } from "@/lib/data";
+import { rpc, useList, type Row } from "@/lib/data";
 import { fmtDateTime } from "@/lib/format";
 import { useForms, type FormKind } from "./FormHost";
 import { cx } from "./ui";
 
-const NAV: Record<NavKey, { label: string; to: string; icon: ReactNode; sub?: { label: string; tab: string }[] }> = {
+const NAV: Record<NavKey, { label: string; to: string; icon: ReactNode; sub?: { label: string; param: string; value: string }[] }> = {
   dashboard: { label: "Dashboard", to: "/dashboard", icon: <LayoutDashboard className="h-[18px] w-[18px]" /> },
   sales: { label: "Sales", to: "/sales", icon: <ShoppingCart className="h-[18px] w-[18px]" />, sub: [
-    { label: "Customers", tab: "customers" }, { label: "Items", tab: "items" }, { label: "Quotes", tab: "quotes" }, { label: "Sales Orders", tab: "orders" },
-    { label: "Invoices", tab: "invoices" }, { label: "Payments Received", tab: "payments" }] },
-  projects: { label: "Projects", to: "/projects", icon: <Building2 className="h-[18px] w-[18px]" /> },
+    { label: "Customers", param: "tab", value: "customers" }, { label: "Items", param: "tab", value: "items" }, { label: "Quotes", param: "tab", value: "quotes" },
+    { label: "Sales Orders", param: "tab", value: "orders" }, { label: "Invoices", param: "tab", value: "invoices" }, { label: "Payments Received", param: "tab", value: "payments" }] },
+  projects: { label: "Projects", to: "/projects", icon: <Building2 className="h-[18px] w-[18px]" />, sub: [
+    { label: "Running sites", param: "view", value: "active" }, { label: "Planning", param: "view", value: "planning" }, { label: "On hold", param: "view", value: "on_hold" },
+    { label: "Completed", param: "view", value: "completed" }, { label: "Head office", param: "view", value: "office" }, { label: "All projects", param: "view", value: "all" }] },
   attendance: { label: "Attendance", to: "/attendance", icon: <CalendarCheck className="h-[18px] w-[18px]" /> },
   accounts: { label: "Accounts & Cash", to: "/accounts", icon: <Wallet className="h-[18px] w-[18px]" /> },
   materials: { label: "Materials", to: "/materials", icon: <Package className="h-[18px] w-[18px]" /> },
@@ -37,29 +39,35 @@ export function Layout() {
   useEffect(() => { try { localStorage.setItem("bw.nav", collapsed ? "1" : "0"); } catch { /* ignore */ } }, [collapsed]);
   useEffect(() => setMobileOpen(false), [loc.pathname, loc.search]);
   const items = role ? NAV_BY_ROLE[role] : [];
-  const salesTab = loc.pathname === "/sales" ? (new URLSearchParams(loc.search).get("tab") || "invoices") : null;
-  const [salesOpen, setSalesOpen] = useState(() => loc.pathname === "/sales");
-  useEffect(() => { if (loc.pathname === "/sales") setSalesOpen(true); }, [loc.pathname]);
+  // Menus with sub-items (Sales, Projects) open like Zoho's side menu; the current one stays open.
+  const brand = useBrand();
+  const DEFAULT_SUB: Record<string, string> = { "/sales": "invoices", "/projects": "active" };
+  const subActive = (to: string, param: string, value: string) =>
+    loc.pathname === to && (new URLSearchParams(loc.search).get(param) || DEFAULT_SUB[to]) === value;
+  const [openSub, setOpenSub] = useState<Record<string, boolean>>(() => ({ [loc.pathname]: true }));
+  useEffect(() => { if (DEFAULT_SUB[loc.pathname] !== undefined) setOpenSub(o => ({ ...o, [loc.pathname]: true })); }, [loc.pathname]);
   const navList = (small: boolean) => (
     <nav className="flex-1 space-y-0.5 overflow-y-auto px-2.5 py-3">
-      {items.map(k => (
+      {items.map(k => {
+        const it = NAV[k]; const open = !!it.sub && !!openSub[it.to];
+        return (
         <div key={k}>
-          <NavLink to={NAV[k].to} title={NAV[k].label} onClick={() => NAV[k].sub && setSalesOpen(true)}
+          <NavLink to={it.to} title={it.label} onClick={() => it.sub && setOpenSub(o => ({ ...o, [it.to]: true }))}
             className={({ isActive }) => cx("flex items-center gap-3 rounded-md px-3 py-2 text-[14px] font-medium transition",
-              isActive && !(NAV[k].sub && !small && salesOpen) ? "bg-brand-500 text-white shadow-sm" : isActive ? "bg-slate-200/80 text-ink-900" : "text-ink-700 hover:bg-slate-200/70", small && "justify-center px-0")}>
-            {NAV[k].icon}{!small && <span className="flex-1 truncate">{NAV[k].label}</span>}
-            {!small && NAV[k].sub && <span role="button" aria-label="Show sales menu" className="text-ink-400" onClick={e => { e.preventDefault(); e.stopPropagation(); setSalesOpen(o => !o); }}>{salesOpen ? "▾" : "▸"}</span>}
+              isActive && !(it.sub && !small && open) ? "bg-brand-500 text-white shadow-sm" : isActive ? "bg-slate-200/80 text-ink-900" : "text-ink-700 hover:bg-slate-200/70", small && "justify-center px-0")}>
+            {it.icon}{!small && <span className="flex-1 truncate">{it.label}</span>}
+            {!small && it.sub && <span role="button" aria-label={`Show ${it.label.toLowerCase()} menu`} className="text-ink-400" onClick={e => { e.preventDefault(); e.stopPropagation(); setOpenSub(o => ({ ...o, [it.to]: !o[it.to] })); }}>{open ? "▾" : "▸"}</span>}
           </NavLink>
-          {!small && NAV[k].sub && salesOpen && (
+          {!small && it.sub && open && (
             <div className="mb-1 mt-0.5 space-y-0.5">
-              {NAV[k].sub!.map(si => (
-                <Link key={si.tab} to={`${NAV[k].to}?tab=${si.tab}`}
-                  className={cx("block rounded-md py-1.5 pl-[42px] pr-3 text-[13.5px] transition", salesTab === si.tab ? "bg-brand-500 font-medium text-white shadow-sm" : "text-ink-600 hover:bg-slate-200/70")}>{si.label}</Link>
+              {it.sub.map(si => (
+                <Link key={si.value} to={`${it.to}?${si.param}=${si.value}`}
+                  className={cx("block rounded-md py-1.5 pl-[42px] pr-3 text-[13.5px] transition", subActive(it.to, si.param, si.value) ? "bg-brand-500 font-medium text-white shadow-sm" : "text-ink-600 hover:bg-slate-200/70")}>{si.label}</Link>
               ))}
             </div>
           )}
         </div>
-      ))}
+      ); })}
     </nav>
   );
   return (
@@ -79,7 +87,7 @@ export function Layout() {
             <div className="absolute inset-0 bg-slate-900/40" />
             <aside className="absolute inset-y-0 left-0 flex w-64 flex-col bg-[#f7f8fb] shadow-2xl" onClick={e => e.stopPropagation()}>
               <div className="flex h-[52px] items-center justify-between bg-navy-900 px-4 text-white">
-                <span className="font-semibold">Brickweld</span>
+                <span className="flex min-w-0 items-center gap-2"><BrandMark name={brand.name} logo={brand.logo} /><span className="truncate font-semibold">{brand.name}</span></span>
                 <button onClick={() => setMobileOpen(false)} aria-label="Close menu"><X className="h-5 w-5" /></button>
               </div>
               {navList(false)}
@@ -92,16 +100,29 @@ export function Layout() {
   );
 }
 
+/** Company name and logo from Settings → Company (not a fixed "Brickweld"). */
+export function useBrand() {
+  const q = useList("company_settings", { select: "id,company_name,logo_data", order: [{ col: "id" }] });
+  const r = q.data?.[0];
+  return { name: (r?.company_name as string)?.trim() || "Brickweld", logo: (r?.logo_data as string) || null };
+}
+function BrandMark({ name, logo }: { name: string; logo: string | null }) {
+  return logo
+    ? <img src={logo} alt="" className="h-7 w-7 shrink-0 rounded-md bg-white object-contain p-0.5" />
+    : <div className="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-brand-500 text-[13px] font-bold">{name.charAt(0).toUpperCase()}</div>;
+}
+
 function TopBar({ onMenu }: { onMenu: () => void }) {
   const { fullName, role, signOut, email } = useAuth();
+  const brand = useBrand();
   const nav = useNavigate();
   return (
     <header className="no-print flex h-[52px] shrink-0 items-center gap-2 bg-navy-900 px-3 text-white md:gap-3 md:px-4">
       <button className="rounded-md p-1.5 hover:bg-white/10 md:hidden" onClick={onMenu} aria-label="Open menu"><Menu className="h-5 w-5" /></button>
-      <div className="flex shrink-0 items-center gap-2 md:w-[200px]">
-        <div className="grid h-7 w-7 place-items-center rounded-md bg-brand-500 text-[13px] font-bold">B</div>
-        <div className="leading-tight">
-          <div className="text-[15px] font-semibold">Brickweld</div>
+      <div className="flex min-w-0 shrink-0 items-center gap-2 md:w-[250px]">
+        <BrandMark name={brand.name} logo={brand.logo} />
+        <div className="min-w-0 leading-tight">
+          <div className="max-w-[150px] truncate text-[15px] font-semibold md:max-w-[205px]" title={brand.name}>{brand.name}</div>
           <div className="hidden text-[10.5px] text-white/50 md:block">Projects · Accounts · Site</div>
         </div>
       </div>

@@ -1,6 +1,6 @@
 import { groupWageBatches } from "@/lib/batches";
 import { useMemo, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Pencil, Plus, ArrowLeft } from "lucide-react";
 import { useList, useAction, rpc, type Row } from "@/lib/data";
 import { useAuth } from "@/lib/auth";
@@ -17,7 +17,11 @@ export function ProjectsPage() {
   const fin = can.money(role);
   const nav = useNavigate();
   const { openForm } = useForms();
-  const [tab, setTab] = useState<"active" | "planning" | "on_hold" | "completed" | "all">("active");
+  const [sp, setSp] = useSearchParams();
+  type View = "active" | "planning" | "on_hold" | "completed" | "office" | "all";
+  const tab = (sp.get("view") as View) || "active";
+  const setTab = (v: View) => setSp({ view: v });
+  const inView = (p: Row, v: View) => v === "all" ? true : v === "office" ? p.kind === "office" : p.kind !== "office" && p.status === v;
   const projects = useProjects();
   const summary = useList("v_project_summary", { order: [{ col: "name" }], enabled: fin });
   const clients = useParties("client");
@@ -25,9 +29,10 @@ export function ProjectsPage() {
     const s = new Map((summary.data ?? []).map(x => [x.id, x]));
     const c = new Map((clients.data ?? []).map(x => [x.id, x.name]));
     return (projects.data ?? []).map(p => ({ ...p, ...(s.get(p.id) ?? {}), client_name: c.get(p.client_id) ?? "" } as Row))
-      .filter(p => tab === "all" || p.status === tab);
+      .filter(p => inView(p, tab));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projects.data, summary.data, clients.data, tab]);
-  const count = (s: string) => (projects.data ?? []).filter(p => s === "all" || p.status === s).length;
+  const count = (v: View) => (projects.data ?? []).filter(p => inView(p, v)).length;
   const cols: Col[] = [
     { key: "name", header: "Project", value: r => `${r.name} ${r.code}`, render: r => <div><div className="link font-medium">{r.name}</div><div className="text-xs text-ink-500">{r.code}{r.kind === "office" && " · office"}</div></div> },
     { key: "client_name", header: "Client" },
@@ -47,8 +52,9 @@ export function ProjectsPage() {
     <div>
       <PageHeader title="Projects" actions={can.editMasters(role) && <button className="btn-primary" onClick={() => openForm("project")}><Plus className="h-4 w-4" /> New project</button>}>
         <Tabs value={tab} onChange={setTab} tabs={[
-          { key: "active", label: "Active", count: count("active") }, { key: "planning", label: "Planning", count: count("planning") },
-          { key: "on_hold", label: "On hold", count: count("on_hold") }, { key: "completed", label: "Completed", count: count("completed") }, { key: "all", label: "All", count: count("all") },
+          { key: "active", label: "Running sites", count: count("active") }, { key: "planning", label: "Planning", count: count("planning") },
+          { key: "on_hold", label: "On hold", count: count("on_hold") }, { key: "completed", label: "Completed", count: count("completed") },
+          { key: "office", label: "Head office", count: count("office") }, { key: "all", label: "All", count: count("all") },
         ]} />
       </PageHeader>
       <DataTable rows={rows} cols={cols} loading={projects.isLoading} onRowClick={r => nav(`/projects/${r.id}`)} exportName="projects"

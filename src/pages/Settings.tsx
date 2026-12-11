@@ -136,17 +136,20 @@ function Company() {
     company_name: f.company_name, address: f.address || null, gstin: f.gstin || null, phone: f.phone || null, email: f.email || null,
     week_start: n(f.week_start), full_day_hours: n(f.full_day_hours), ot_day_hours: n(f.ot_day_hours), half_day_hours: n(f.half_day_hours),
     monthly_divisor: n(f.monthly_divisor), low_petty_cash_alert: n(f.low_petty_cash_alert),
+    signature_data: f.signature_data || null, signatory_name: f.signatory_name || null, signatory_title: f.signatory_title || null,
     state_code: (/^\d\d/.test(f.gstin ?? "") ? String(f.gstin).slice(0, 2) : f.state_code) || "33", pan: f.pan || null, website: f.website || null, logo_data: f.logo_data || null,
     bank_account_name: f.bank_account_name || null, bank_name: f.bank_name || null, bank_account_no: f.bank_account_no || null, bank_ifsc: f.bank_ifsc || null,
     bank_branch: f.bank_branch || null, upi_id: f.upi_id || null, invoice_terms: f.invoice_terms || null, invoice_notes: f.invoice_notes || null, quote_terms: f.quote_terms || null,
     inv_prefix: f.inv_prefix ?? "", inv_next: Math.max(1, n(f.inv_next)), qt_prefix: f.qt_prefix ?? "", qt_next: Math.max(1, n(f.qt_next)),
     so_prefix: f.so_prefix ?? "", so_next: Math.max(1, n(f.so_next)), doc_digits: Math.min(8, Math.max(1, n(f.doc_digits) || 3)),
   }), "Settings saved");
-  const pickLogo = (file?: File) => {
+  const pickImage = (key: "logo_data" | "signature_data", max: number, what: string) => (file?: File) => {
     if (!file) return;
-    if (file.size > 400_000) { toast.error("Logo is too big — use an image under 400 KB (PNG or JPG)."); return; }
-    const r = new FileReader(); r.onload = () => setF(x => ({ ...x, logo_data: String(r.result) })); r.readAsDataURL(file);
+    if (file.size > max) { toast.error(`${what} is too big — use an image under ${Math.round(max / 1000)} KB (PNG or JPG).`); return; }
+    const r = new FileReader(); r.onload = () => setF(x => ({ ...x, [key]: String(r.result) })); r.readAsDataURL(file);
   };
+  const pickLogo = pickImage("logo_data", 400_000, "Logo");
+  const pickSign = pickImage("signature_data", 280_000, "Signature");
   const pad = (p: string, v: unknown) => `${p ?? ""}${String(Math.max(1, n(v))).padStart(Math.min(8, Math.max(1, n(f.doc_digits) || 3)), "0")}`;
   if (!s.data) return null;
   const days = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -167,13 +170,26 @@ function Company() {
             <Field label="State (GST)" hint="Taken from the GSTIN when it is filled"><Select disabled={!fin || /^\d\d/.test(f.gstin ?? "")} value={/^\d\d/.test(f.gstin ?? "") ? String(f.gstin).slice(0, 2) : (f.state_code ?? "33")} onChange={e => setF({ ...f, state_code: e.target.value })}>
               {STATES.map(([c, nm]) => <option key={c} value={c}>[{c}] {nm}</option>)}</Select></Field>
           </div>
-          <Field label="Logo (printed on quotes, invoices, receipts)">
-            <div className="flex items-center gap-3">
-              {f.logo_data ? <img src={f.logo_data} alt="Logo" className="h-14 max-w-[140px] rounded border border-slate-200 object-contain p-1" /> : <div className="grid h-14 w-24 place-items-center rounded border border-dashed border-slate-300 text-xs text-ink-400">No logo</div>}
-              {fin && <><input type="file" accept="image/png,image/jpeg,image/webp" className="text-sm" onChange={e => pickLogo(e.target.files?.[0])} />
-                {f.logo_data && <button type="button" className="text-xs text-red-600 hover:underline" onClick={() => setF({ ...f, logo_data: null })}>Remove</button>}</>}
-            </div>
-          </Field>
+          <div className="grid gap-4 md:grid-cols-2">
+            <Field label="Logo (printed on quotes, invoices, receipts)">
+              <div className="flex flex-wrap items-center gap-3">
+                {f.logo_data ? <img src={f.logo_data} alt="Logo" className="h-14 max-w-[140px] rounded border border-slate-200 object-contain p-1" /> : <div className="grid h-14 w-24 place-items-center rounded border border-dashed border-slate-300 text-xs text-ink-400">No logo</div>}
+                {fin && <><input aria-label="Upload logo" type="file" accept="image/png,image/jpeg,image/webp" className="max-w-[200px] text-sm" onChange={e => pickLogo(e.target.files?.[0])} />
+                  {f.logo_data && <button type="button" className="text-xs text-red-600 hover:underline" onClick={() => setF({ ...f, logo_data: null })}>Remove</button>}</>}
+              </div>
+            </Field>
+            <Field label="Signature (printed above Authorised Signature)" hint="Sign on white paper, photo or scan it, crop tightly. PNG with a clear background looks best.">
+              <div className="flex flex-wrap items-center gap-3">
+                {f.signature_data ? <img src={f.signature_data} alt="Signature" className="h-14 max-w-[160px] rounded border border-slate-200 bg-white object-contain p-1" /> : <div className="grid h-14 w-24 place-items-center rounded border border-dashed border-slate-300 text-xs text-ink-400">No signature</div>}
+                {fin && <><input aria-label="Upload signature" type="file" accept="image/png,image/jpeg,image/webp" className="max-w-[200px] text-sm" onChange={e => pickSign(e.target.files?.[0])} />
+                  {f.signature_data && <button type="button" className="text-xs text-red-600 hover:underline" onClick={() => setF({ ...f, signature_data: null })}>Remove</button>}</>}
+              </div>
+            </Field>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Signatory name" hint="Printed under the signature"><Input disabled={!fin} value={f.signatory_name ?? ""} onChange={e => setF({ ...f, signatory_name: e.target.value })} placeholder="e.g. R. Karthik" /></Field>
+            <Field label="Designation"><Input disabled={!fin} value={f.signatory_title ?? ""} onChange={e => setF({ ...f, signatory_title: e.target.value })} placeholder="e.g. Managing Director" /></Field>
+          </div>
         </div>
       </Section>
       <Section title="Invoices & quotes">

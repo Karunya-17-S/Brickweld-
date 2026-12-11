@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { createPortal } from "react-dom";
 import { Plus, Trash2, GripVertical } from "lucide-react";
 import { Modal, Field, Input, Textarea, MoneyInput, Select, Spinner, Badge, SearchSelect, cx } from "../ui";
 import { AccountSelect, ModeSelect, ProjectSelect, useProjects } from "../pickers";
@@ -21,12 +22,16 @@ export const useCustomers = () => useList("parties", {
 export const useSalesItems = () => useList("sales_items", { order: [{ col: "name" }] });
 export const useCompany = () => useList("company_settings", { order: [{ col: "id" }] });
 
-type Line = { key: string; id?: string; item_id?: string | null; name: string; description: string; hsn: string; unit: string; qty: string; rate: string;
+/** One box per line: the first line is the item name (bold on the print), the lines after it are its description. */
+type Line = { key: string; id?: string; item_id?: string | null; text: string; hsn: string; unit: string; qty: string; rate: string;
   discount_percent: string; gst_percent: string; source_item_id?: string | null; max?: number };
 let seq = 0;
-const blankLine = (): Line => ({ key: `n${++seq}`, item_id: null, name: "", description: "", hsn: "", unit: "", qty: "1", rate: "", discount_percent: "0", gst_percent: "18" });
+const nameOf = (l: Line) => l.text.split("\n")[0].trim();
+const descOf = (l: Line) => l.text.split("\n").slice(1).join("\n").trim();
+const joinText = (name?: string | null, desc?: string | null) => (name ?? "") + (desc ? `\n${desc}` : "");
+const blankLine = (): Line => ({ key: `n${++seq}`, item_id: null, text: "", hsn: "", unit: "", qty: "1", rate: "", discount_percent: "0", gst_percent: "18" });
 const toLine = (i: Row, keepId: boolean): Line => ({
-  key: `l${++seq}`, id: keepId ? i.id : undefined, item_id: i.item_id ?? null, name: i.name ?? "", description: i.description ?? "", hsn: i.hsn ?? "", unit: i.unit ?? "",
+  key: `l${++seq}`, id: keepId ? i.id : undefined, item_id: i.item_id ?? null, text: joinText(i.name, i.description), hsn: i.hsn ?? "", unit: i.unit ?? "",
   qty: String(n(i.qty)), rate: String(n(i.rate)), discount_percent: String(n(i.discount_percent)), gst_percent: String(n(i.gst_percent)),
   source_item_id: i.source_item_id ?? null, max: i.max,
 });
@@ -112,26 +117,30 @@ function SalesDocFormInner({ open, onClose, docType = "invoice", initial, prefil
   const gstType = (f.place_of_supply || companyState) !== companyState ? "inter" : "intra";
   const taxes = taxByRate(lines, gstType);
   const setLine = (k: number, patch: Partial<Line>) => setLines(ls => ls.map((l, i) => i === k ? { ...l, ...patch } : l));
-  /** Typing an item's exact name (or choosing it from the list) fills its SAC/HSN, unit, rate, GST and description. */
-  const typeItem = (k: number, name: string) => {
-    const it = (items.data ?? []).find(x => x.active && x.name.trim().toLowerCase() === name.trim().toLowerCase());
-    if (!it) { setLine(k, { name, item_id: null }); return; }
-    if (it.id === lines[k].item_id) { setLine(k, { name }); return; }
-    setLine(k, { name: it.name, item_id: it.id, description: lines[k].description || it.description || "", hsn: it.hsn ?? "", unit: it.unit ?? "", rate: String(n(it.rate)), gst_percent: String(n(it.gst_percent)) });
+  /** Choosing a saved item fills its name, description, SAC/HSN, unit, rate and GST. */
+  const pickItem = (k: number, it: Row) => {
+    const keepDesc = descOf(lines[k]);
+    setLine(k, { item_id: it.id, text: joinText(it.name, keepDesc || it.description), hsn: it.hsn ?? "", unit: it.unit ?? "", rate: String(n(it.rate)), gst_percent: String(n(it.gst_percent)) });
+  };
+  const typeItem = (k: number, text: string) => {
+    const l = lines[k];
+    // the item link stays only while the first line still is that item's name
+    const linked = (items.data ?? []).find(x => x.id === l.item_id);
+    setLine(k, { text, item_id: linked && text.split("\n")[0].trim().toLowerCase() === linked.name.trim().toLowerCase() ? l.item_id : null });
   };
   const overMax = lines.find(l => l.max !== undefined && n(l.qty) > l.max + 0.0005);
 
   const save = useAction(async (status: string) => {
     const header = { ...f, status, adjustment: n(f.adjustment) };
-    const its = lines.filter(l => l.name.trim()).map(l => ({
-      id: l.id ?? null, item_id: l.item_id || null, name: l.name.trim(), description: l.description || null, hsn: l.hsn || null, unit: l.unit || null,
+    const its = lines.filter(l => nameOf(l)).map(l => ({
+      id: l.id ?? null, item_id: l.item_id || null, name: nameOf(l), description: descOf(l) || null, hsn: l.hsn || null, unit: l.unit || null,
       qty: n(l.qty), rate: n(l.rate), discount_percent: n(l.discount_percent), gst_percent: n(l.gst_percent), source_item_id: l.source_item_id || null,
     }));
     return rpc<string>("save_sales_doc", { p_id: initial?.id ?? null, p_header: header, p_items: its });
   }, initial ? `${DOC_LABEL[t]} updated` : `${DOC_LABEL[t]} saved`);
 
-  const ok = f.customer_id && lines.some(l => l.name.trim() && n(l.qty) > 0) && total >= 0 && !overMax && !loading
-    && lines.every(l => !l.name.trim() || n(l.qty) > 0);
+  const ok = f.customer_id && lines.some(l => nameOf(l) && n(l.qty) > 0) && total >= 0 && !overMax && !loading
+    && lines.every(l => !nameOf(l) || n(l.qty) > 0);
   const submit = (status: string) => save.mutate(status, {
     onSuccess: id => { onClose(); nav(`/sales?tab=${t === "invoice" ? "invoices" : t === "quote" ? "quotes" : "orders"}&id=${id}`); },
   });
@@ -202,7 +211,6 @@ function SalesDocFormInner({ open, onClose, docType = "invoice", initial, prefil
         <div className="rounded-lg border border-slate-200">
           <div className="border-b border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold">Item table</div>
           <div className="overflow-x-auto">
-          <datalist id="sales-items-list">{(items.data ?? []).filter(i => i.active).map(i => <option key={i.id} value={i.name}>{[i.hsn && `SAC/HSN ${i.hsn}`, n(i.rate) ? inr(i.rate) + (i.unit ? ` / ${i.unit}` : "") : "", `GST ${n(i.gst_percent)}%`].filter(Boolean).join(" · ")}</option>)}</datalist>
           <table className="w-full min-w-[1000px] text-sm">
             <thead><tr className="text-left">
               <th className="th w-6" /><th className="th">Item details</th><th className="th w-28">HSN/SAC</th><th className="th w-24 text-right">Quantity</th><th className="th w-20">Unit</th>
@@ -212,8 +220,7 @@ function SalesDocFormInner({ open, onClose, docType = "invoice", initial, prefil
               <tr key={l.key} className="border-t border-slate-100 align-top">
                 <td className="pl-2 pt-3 text-ink-300"><GripVertical className="h-4 w-4" /></td>
                 <td className="px-2 py-2">
-                  <Input aria-label={`Item ${k + 1}`} list="sales-items-list" value={l.name} onChange={e => typeItem(k, e.target.value)} placeholder="Type or click to select an item" />
-                  <Textarea aria-label={`Description ${k + 1}`} rows={2} className="mt-1.5 text-[13px]" value={l.description} onChange={e => setLine(k, { description: e.target.value })} placeholder="Description (printed under the item)" />
+                  <ItemBox label={`Item ${k + 1}`} value={l.text} items={items.data ?? []} onChange={v => typeItem(k, v)} onPick={it => pickItem(k, it)} />
                   {l.max !== undefined && <div className={cx("mt-1 text-xs", n(l.qty) > l.max + 0.0005 ? "text-red-600" : "text-ink-500")}>From sales order · {qty(l.max)} still to invoice</div>}
                 </td>
                 <td className="px-1 py-2"><Input aria-label={`HSN ${k + 1}`} value={l.hsn} onChange={e => setLine(k, { hsn: e.target.value })} /></td>
@@ -249,11 +256,72 @@ function SalesDocFormInner({ open, onClose, docType = "invoice", initial, prefil
             </div>
           </div>
         </div>
-        {overMax && <div className="rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">"{overMax.name}": only {qty(overMax.max)} is still to be invoiced on the sales order.</div>}
+        {overMax && <div className="rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">"{nameOf(overMax)}": only {qty(overMax.max)} is still to be invoiced on the sales order.</div>}
       </form>
     </Modal>
     <PartyForm open={addCust} onClose={() => setAddCust(false)} type="client" onSaved={id => { customers.refetch().then(() => setF(x => ({ ...x, customer_id: id }))); toast.success("Customer added — fill in the rest"); }} />
   </>);
+}
+
+/**
+ * Item details in one box (as in Zoho): first line = item name, next lines = description.
+ * While typing the first line, matching saved items are suggested; ↑/↓ + Enter or a click picks one.
+ */
+function ItemBox({ label, value, items, onChange, onPick }: { label: string; value: string; items: Row[]; onChange: (v: string) => void; onPick: (it: Row) => void }) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  const [focus, setFocus] = useState(false);
+  const [onFirst, setOnFirst] = useState(true);
+  const [hi, setHi] = useState(0);
+  const first = value.split("\n")[0].trim().toLowerCase();
+  const matches = useMemo(() => {
+    const act = items.filter(i => i.active);
+    const list = first ? act.filter(i => i.name.toLowerCase().includes(first) || (i.hsn ?? "").includes(first)) : act;
+    return list.filter(i => i.name.trim().toLowerCase() !== first || !value.includes("\n")).slice(0, 8);
+  }, [items, first, value]);
+  const show = focus && onFirst && matches.length > 0;
+  // the list floats above the page (the item table scrolls sideways and would cut it off)
+  const [pos, setPos] = useState<{ left: number; top?: number; bottom?: number; width: number } | null>(null);
+  useEffect(() => {
+    if (!show) return;
+    const place = () => {
+      const r = ref.current?.getBoundingClientRect(); if (!r) return;
+      const below = window.innerHeight - r.bottom > 270;          // not enough room below → open upwards
+      setPos({ left: r.left, width: Math.max(r.width, 300), ...(below ? { top: r.bottom + 4 } : { bottom: window.innerHeight - r.top + 4 }) });
+    };
+    place();
+    window.addEventListener("scroll", place, true); window.addEventListener("resize", place);
+    return () => { window.removeEventListener("scroll", place, true); window.removeEventListener("resize", place); };
+  }, [show, value]);
+  const track = () => { const t = ref.current; if (t) setOnFirst(!t.value.slice(0, t.selectionStart).includes("\n")); };
+  const rows = Math.min(8, Math.max(3, value.split("\n").length + 1));
+  return (
+    <div className="relative">
+      <textarea ref={ref} aria-label={label} rows={rows} className="input text-[13px] leading-snug" value={value}
+        placeholder={"Item name (first line — type to pick a saved item)\nDescription on the next lines, printed under the item"}
+        onFocus={() => { setFocus(true); track(); }} onBlur={() => setTimeout(() => setFocus(false), 150)}
+        onClick={track} onKeyUp={track}
+        onChange={e => { onChange(e.target.value); setHi(0); track(); }}
+        onKeyDown={e => {
+          if (!show) return;
+          if (e.key === "ArrowDown") { e.preventDefault(); setHi(h => Math.min(h + 1, matches.length - 1)); }
+          else if (e.key === "ArrowUp") { e.preventDefault(); setHi(h => Math.max(h - 1, 0)); }
+          else if (e.key === "Enter" && first) { e.preventDefault(); onPick(matches[hi]); setFocus(false); }
+          else if (e.key === "Escape") setFocus(false);
+        }} />
+      {show && pos && createPortal(
+        <div role="listbox" aria-label={`${label} suggestions`} style={{ left: pos.left, top: pos.top, bottom: pos.bottom, width: pos.width }}
+          className="fixed z-[70] max-h-64 overflow-y-auto rounded-md border border-slate-200 bg-white py-1 shadow-lg">
+          {matches.map((it, i) => (
+            <button key={it.id} type="button" role="option" aria-selected={i === hi} onMouseDown={e => { e.preventDefault(); onPick(it); setFocus(false); }}
+              className={cx("block w-full px-3 py-1.5 text-left text-sm", i === hi ? "bg-brand-50" : "hover:bg-slate-50")}>
+              <div className="font-medium">{it.name}</div>
+              <div className="text-xs text-ink-500">{[it.hsn && `SAC/HSN ${it.hsn}`, n(it.rate) ? inr(it.rate) + (it.unit ? ` / ${it.unit}` : "") : "", `GST ${n(it.gst_percent)}%`].filter(Boolean).join(" · ")}</div>
+            </button>
+          ))}
+        </div>, document.body
+      )}
+    </div>
+  );
 }
 
 function siteText(p: Row) { return [p.name, p.site_address].filter(Boolean).join("\n"); }

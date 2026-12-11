@@ -34,6 +34,16 @@ const CSS = `
   @media print{body{padding:0}.page{border:1px solid #000}.ribbon{display:none}}
 `;
 
+/** "For COMPANY", the signature image, the line "Authorised Signature", then the signatory's name and designation. */
+function signBlock(c: Row, align: "center" | "right") {
+  return `<div style="border-top:1px solid #000;padding:8px 16px;text-align:${align};display:flex;flex-direction:column;align-items:${align === "center" ? "center" : "flex-end"}">
+    <div class="small">For ${esc((c.company_name ?? "").toUpperCase())}</div>
+    ${c.signature_data ? `<img src="${esc(c.signature_data)}" alt="" style="max-height:60px;max-width:200px;object-fit:contain;margin:6px 0 2px">` : `<div style="height:56px"></div>`}
+    <div style="border-top:1px solid #000;min-width:170px;padding-top:3px;text-align:center">Authorised Signature</div>
+    ${c.signatory_name ? `<div style="text-align:center;min-width:170px"><b>${esc(c.signatory_name)}</b>${c.signatory_title ? `<div class="small">${esc(c.signatory_title)}</div>` : ""}</div>` : ""}
+  </div>`;
+}
+
 export interface PrintCtx { doc: Row; items: Row[]; company: Row; customer?: Row | null; preview?: boolean }
 
 function companyBlock(c: Row) {
@@ -97,8 +107,7 @@ export function salesDocHtml({ doc, items, company, customer, preview }: PrintCt
           ${isInv && paid > 0 ? `<tr><td class="r">Payment Made</td><td class="r" style="color:#c00">(-) ${num2(paid)}</td></tr>` : ""}
           ${isInv && doc.status !== "draft" ? `<tr class="big"><td class="r">Balance Due</td><td class="r">₹${num2(n(doc.total) - paid)}</td></tr>` : ""}
         </table>
-        <div class="sign" style="display:flex;flex-direction:column;justify-content:flex-end;height:110px;border-top:1px solid #000;text-align:center;padding:8px">
-          <div class="small">For ${esc((company.company_name ?? "").toUpperCase())}</div><div style="margin-top:46px">Authorized Signature</div></div>
+        ${signBlock(company, "center")}
       </td></tr></table>
   </div>
   ${preview ? "" : "<script>window.onload=()=>{window.focus();window.print()}</script>"}
@@ -124,7 +133,7 @@ export function paymentReceiptHtml({ txn, allocs, company, customer, preview }: 
     ${allocs.length ? `<table class="items"><thead><tr><th style="text-align:left">Invoice Number</th><th>Invoice Date</th><th class="r">Invoice Amount</th><th class="r">Payment Amount</th></tr></thead>
       <tbody>${allocs.map(a => `<tr><td>${esc(a.invoice_no)}</td><td class="c">${fmtDate(a.invoice_date)}</td><td class="r">${num2(a.invoice_total)}</td><td class="r">${num2(a.amount)}</td></tr>`).join("")}</tbody></table>` : ""}
     ${excess > 0.001 ? `<div style="border-top:1px solid #000;padding:8px 12px">Excess amount kept as credit (advance): <b>₹${num2(excess)}</b></div>` : ""}
-    <div class="sign" style="display:flex;flex-direction:column;justify-content:flex-end;height:100px;border-top:1px solid #000;text-align:right;padding:8px 16px"><div>Authorized Signature</div></div>
+    ${signBlock(company, "right")}
   </div>
   ${preview ? "" : "<script>window.onload=()=>{window.focus();window.print()}</script>"}
   </body></html>`;

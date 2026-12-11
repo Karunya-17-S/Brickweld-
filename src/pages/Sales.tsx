@@ -73,8 +73,10 @@ function Customers() {
           { key: "phone", header: "Phone" },
           { key: "gstin", header: "GSTIN" },
           { key: "place_of_supply", header: "State", value: r => stateLabel(r.place_of_supply) },
-          { key: "receivables", header: "Receivables", money: true, total: true, render: r => <span className={n(r.overdue) > 0 ? "font-semibold text-red-600" : n(r.receivables) > 0 ? "font-semibold" : "text-ink-400"}>{inr(r.receivables)}</span> },
+          { key: "receivables", header: "Receivables (invoices)", money: true, total: true, render: r => <span className={n(r.overdue) > 0 ? "font-semibold text-red-600" : n(r.receivables) > 0 ? "font-semibold" : "text-ink-400"}>{inr(r.receivables)}</span> },
+          { key: "overdue", header: "Overdue", money: true, total: true, render: r => n(r.overdue) > 0 ? <span className="font-semibold text-red-600">{inr(r.overdue)}</span> : <span className="text-ink-300">—</span> },
           { key: "unused_credits", header: "Unused credits", money: true, total: true },
+          { key: "net", header: "Balance", money: true, total: true, value: r => n(r.receivables) - n(r.unused_credits), render: r => <span className="font-semibold">{inr(n(r.receivables) - n(r.unused_credits))}</span> },
         ]} emptyTitle="No customers yet" emptyHint="Add your clients here. Their GSTIN fills the place of supply, which decides CGST+SGST or IGST on invoices." />
       <CustomerDrawer id={sp.get("id")} onClose={() => setSp({ tab: "customers" })} />
     </div>

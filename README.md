@@ -73,6 +73,8 @@ Menu **Sales** (MD and Accountant only): Customers · Items · Quotes · Sales O
 - **Where it shows:** Dashboard (Customers owe, Total receivables), project page (Invoices & quotes tab; *Received* = payments on the project's invoices + advances),
   P&L (income = invoiced sales, without GST by default; or cash received), GST summary (output − input), and the reports
   Sales by customer, Sales by item, Sales register (GSTR-1 style, with HSN summary), Payments received, Customer balances, Receivables ageing, Customer statement.
+- **Item box:** one box per line — first line is the item name (bold on the print), the next lines are the description printed under it. Typing shows saved items to pick.
+- **Signature:** upload it in Settings → Company with the signatory name and designation; it prints above *Authorised Signature* on quotes, sales orders, invoices and receipts.
 - Every edit, void or delete by the Accountant on invoices, quotes, sales orders and payments alerts the MD, like the rest of the app.
 
 ## 2. Set up — step by step (first time)
@@ -82,7 +84,7 @@ You need: a Supabase account, a Vercel account, Node 18+ on your PC, and this fo
 ### Step 1 — Create a new Supabase project
 supabase.com → **New project** → name `brickweld`, region **Mumbai (ap-south-1)**, set a strong DB password → Create.
 
-### Step 2 — Create the database (run the 11 migration files in order)
+### Step 2 — Create the database (run the 12 migration files in order)
 
 **Option A — SQL Editor (no tools needed):**
 Supabase → **SQL Editor** → New query. Paste and **Run** each file in this exact order:
@@ -99,6 +101,7 @@ supabase/migrations/0008_two_sites_wage_batches.sql
 supabase/migrations/0009_expense_items_gst_detail.sql
 supabase/migrations/0010_indent_status.sql
 supabase/migrations/0011_sales.sql
+supabase/migrations/0012_signature.sql
 ```
 
 Each one should say *Success*.
