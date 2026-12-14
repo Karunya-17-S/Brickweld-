@@ -264,12 +264,14 @@ with sync_playwright() as p:
     pick(site, "Shed"); acc.wait_for_load_state("networkidle"); acc.wait_for_timeout(400)
     wrow = acc.locator("tbody tr", has_text=wname2).first
     wrow.locator("button", has_text="CHECK").last.click(); d = dialog(acc)
-    check("Editor says the worker is already at the other site", d.get_by_text(re.compile("Also on this day")).count() == 1)
-    check("Leave is disabled while present at another site", d.get_by_role("button", name="Leave").is_disabled())
+    check("Editor opens the saved CHECK entry (not a blank one)", d.get_by_text(re.compile("Editing the entry at CHECK")).count() == 1)
+    d.get_by_role("button", name=re.compile(r"^Add an entry at Shed")).click()
+    check("Split day: Leave is disabled while present at another site", d.get_by_role("button", name="Leave").is_disabled())
     d.get_by_role("button", name="½ day").click(); acc.wait_for_timeout(800)
     two = sql(f"SELECT string_agg(p.code||':'||a.day_value, ',' ORDER BY p.code) FROM attendance a JOIN projects p ON p.id=a.project_id JOIN employees e ON e.id=a.employee_id WHERE e.name='{wname2}' AND a.deleted_at IS NULL AND a.work_date=(SELECT a2.work_date FROM attendance a2 JOIN employees e2 ON e2.id=a2.employee_id WHERE e2.name='{wname2}' AND a2.deleted_at IS NULL ORDER BY a2.created_at DESC LIMIT 1)")
     check("Worker saved at two sites the same day (1 + 0.5)", two == "CHECK-241126:1.0,SHED-DK:0.5", two)
-    check("Grid shows the other site's share", acc.locator("tbody tr", has_text=wname2).first.get_by_text(re.compile(r"\+1 CHECK")).count() > 0)
+    cell_txt = acc.locator("tbody tr", has_text=wname2).first.get_by_role("button", name=re.compile(r"\d{4}-\d\d-\d\d")).filter(has_text="1.5").first.inner_text()
+    check("Grid shows the day total 1.5 and both sites", cell_txt.startswith("1.5") and "CHECK" in cell_txt and "Shed" in cell_txt, repr(cell_txt))
     acc.screenshot(path=f"{OUT}/flow_two_sites.png")
 
     print("\nP&L: transport allowance column and wage advances box")

@@ -2,6 +2,12 @@ import { useMutation, useQuery, useQueryClient, type UseQueryOptions } from "@ta
 import { supabase, friendlyError } from "./supabase";
 import { toast } from "@/components/toast";
 
+/** Keep the database's exact reason in the browser console (F12) for support, show the plain message to the user. */
+function fail(error: unknown) {
+  console.warn("[Brickweld] server error:", error);
+  return new Error(friendlyError(error));
+}
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type Row = Record<string, any>;
 
@@ -37,7 +43,7 @@ export async function fetchAll(table: string, o: ListOpts = {}): Promise<Row[]> 
     const lim = o.limit ? Math.min(page, o.limit - out.length) : page;
     q = q.range(from, from + lim - 1);
     const { data, error } = await q;
-    if (error) throw new Error(friendlyError(error));
+    if (error) throw fail(error);
     out.push(...((data ?? []) as unknown as Row[]));
     if (!data || data.length < lim || (o.limit && out.length >= o.limit)) break;
   }
@@ -55,7 +61,7 @@ export function useList(table: string, o: ListOpts = {}, extra?: Partial<UseQuer
 
 export async function rpc<T = unknown>(fn: string, args: Record<string, unknown> = {}): Promise<T> {
   const { data, error } = await supabase.rpc(fn, args);
-  if (error) throw new Error(friendlyError(error));
+  if (error) throw fail(error);
   return data as T;
 }
 
@@ -78,16 +84,16 @@ export function useAction<A, R = unknown>(fn: (a: A) => Promise<R>, success?: st
 
 export async function insertRow(table: string, values: Row) {
   const { data, error } = await supabase.from(table).insert(values).select("id").single();
-  if (error) throw new Error(friendlyError(error));
+  if (error) throw fail(error);
   return data as Row;
 }
 export async function updateRow(table: string, id: string, values: Row, key = "id") {
   const { error } = await supabase.from(table).update(values).eq(key, id);
-  if (error) throw new Error(friendlyError(error));
+  if (error) throw fail(error);
 }
 export async function upsertRow(table: string, values: Row, onConflict: string) {
   const { error } = await supabase.from(table).upsert(values, { onConflict });
-  if (error) throw new Error(friendlyError(error));
+  if (error) throw fail(error);
 }
 /** Treat empty strings as null before saving. */
 export function clean(v: Row): Row {

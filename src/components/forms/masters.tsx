@@ -6,7 +6,7 @@ import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/lib/auth";
 import { can } from "@/lib/perms";
 import { n, todayISO, inr, fmtDate } from "@/lib/format";
-import { GST_TREATMENT, PAYMENT_TERMS, STATES, stateFromGstin, stateLabel } from "@/lib/sales";
+import { GST_TREATMENT, PAYMENT_TERMS, STATES, gstinProblem, stateFromGstin, stateLabel } from "@/lib/sales";
 import { useCompanyState } from "../gst";
 
 interface Base { open: boolean; onClose: () => void; initial?: Row }
@@ -77,9 +77,9 @@ export function PartyForm({ open, onClose, initial, type = "supplier", onSaved }
     const st = stateFromGstin(up);
     setF({ ...f, gstin: up, ...(st ? { place_of_supply: st } : {}), ...(up.length >= 12 && !f.pan ? { pan: up.slice(2, 12) } : {}) });
   };
-  const gstinBad = !!f.gstin && !/^\d{2}[A-Z0-9]{13}$/.test(f.gstin.trim().toUpperCase());
+  const gstinBad = gstinProblem(f.gstin);
   return (
-    <Modal open={open} onClose={onClose} width={isClient ? "max-w-3xl" : "max-w-2xl"} title={initial ? `Edit ${initial.name}` : `New ${label}`} footer={<Footer onClose={onClose} busy={save.isPending} disabled={!f.name?.trim()} />}>
+    <Modal open={open} onClose={onClose} width={isClient ? "max-w-3xl" : "max-w-2xl"} title={initial ? `Edit ${initial.name}` : `New ${label}`} footer={<Footer onClose={onClose} busy={save.isPending} disabled={!f.name?.trim() || !!gstinBad} />}>
       <form id="xform" onSubmit={e => { e.preventDefault(); save.mutate(undefined, { onSuccess: id => { onSaved?.(id); onClose(); } }); }} className="grid grid-cols-2 gap-4">
         {isClient && <Field label="Customer type" className="col-span-2"><div className="flex gap-5 pt-1 text-sm">
           {[["business", "Business"], ["individual", "Individual"]].map(([k, l]) => <label key={k} className="flex items-center gap-1.5"><input type="radio" checked={f.customer_kind === k} onChange={() => setF({ ...f, customer_kind: k })} />{l}</label>)}
@@ -91,7 +91,7 @@ export function PartyForm({ open, onClose, initial, type = "supplier", onSaved }
         <Field label="Email"><Input type="email" value={f.email ?? ""} onChange={e => setF({ ...f, email: e.target.value })} /></Field>
         {isClient && <Field label="GST treatment"><Select value={f.gst_treatment ?? ""} onChange={e => setF({ ...f, gst_treatment: e.target.value })}>
           <option value="">Select</option>{GST_TREATMENT.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</Select></Field>}
-        <Field label="GSTIN" error={gstinBad ? "A GSTIN has 15 characters and starts with the 2-digit state code" : null}><Input value={f.gstin ?? ""} maxLength={15} onChange={e => isClient ? setGstin(e.target.value) : setF({ ...f, gstin: e.target.value })} /></Field>
+        <Field label="GSTIN" error={gstinBad}><Input value={f.gstin ?? ""} maxLength={15} onChange={e => isClient ? setGstin(e.target.value) : setF({ ...f, gstin: e.target.value })} /></Field>
         {isClient && <>
           <Field label="Place of supply" hint="Filled from the GSTIN. Other state → IGST on invoices"><Select value={f.place_of_supply || ""} onChange={e => setF({ ...f, place_of_supply: e.target.value })}>
             <option value="">{stateLabel(companyState)} (same as company)</option>{STATES.map(([c, nm]) => <option key={c} value={c}>[{c}] {nm}</option>)}</Select></Field>

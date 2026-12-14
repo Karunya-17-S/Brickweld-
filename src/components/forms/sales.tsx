@@ -9,7 +9,7 @@ import { useCompanyState } from "../gst";
 import { useAction, useList, useRpc, rpc, insertRow, updateRow, clean, fetchAll, type Row } from "@/lib/data";
 import { inr, n, qty, todayISO, fmtDate, addDays } from "@/lib/format";
 import {
-  DOC_LABEL, GST_RATES, PAYMENT_TERMS, STATES, dueDateFor, lineAmount, lineTax, r2, stateFromGstin, stateLabel, taxByRate, type DocType,
+  DOC_LABEL, GST_RATES, PAYMENT_TERMS, STATES, dueDateFor, gstinProblem, lineAmount, lineTax, r2, stateFromGstin, stateLabel, taxByRate, type DocType,
 } from "@/lib/sales";
 import { toast } from "../toast";
 
@@ -139,8 +139,23 @@ function SalesDocFormInner({ open, onClose, docType = "invoice", initial, prefil
     return rpc<string>("save_sales_doc", { p_id: initial?.id ?? null, p_header: header, p_items: its });
   }, initial ? `${DOC_LABEL[t]} updated` : `${DOC_LABEL[t]} saved`);
 
-  const ok = f.customer_id && lines.some(l => nameOf(l) && n(l.qty) > 0) && total >= 0 && !overMax && !loading
-    && lines.every(l => !nameOf(l) || n(l.qty) > 0);
+  // Every rule the database checks, checked here first so the message says exactly what to fix.
+  const lineBad = (l: Line) => !nameOf(l) ? (l.text.trim() || n(l.rate) ? "needs an item name on the first line" : null)
+    : n(l.qty) <= 0 ? "quantity must be more than 0" : n(l.rate) < 0 ? "rate cannot be negative"
+    : n(l.discount_percent) < 0 || n(l.discount_percent) > 100 ? "discount must be 0–100%" : null;
+  const problems: string[] = [];
+  if (!f.customer_id) problems.push("Choose the customer.");
+  if (!f.doc_date) problems.push(`Enter the ${DOC_LABEL[t].toLowerCase()} date.`);
+  if (t === "quote" && f.expiry_date && f.doc_date && f.expiry_date < f.doc_date) problems.push("Expiry date is before the quote date.");
+  if (t === "invoice" && f.due_date && f.doc_date && f.due_date < f.doc_date) problems.push("Due date is before the invoice date.");
+  const gstErr = gstinProblem(f.customer_gstin);
+  if (gstErr) problems.push(`Customer GSTIN: ${gstErr}`);
+  if (!lines.some(l => nameOf(l))) problems.push("Add at least one item.");
+  lines.forEach((l, i) => { const b = lineBad(l); if (b) problems.push(`Item line ${i + 1}: ${b}.`); });
+  if (total < 0) problems.push("The total is below zero — check the adjustment.");
+  if (overMax) problems.push(`"${nameOf(overMax)}": more than what is left on the sales order.`);
+  if (initial && n(initial.paid) > 0 && total < n(initial.paid) - 0.001) problems.push(`Total cannot go below the ${inr(initial.paid)} already received.`);
+  const ok = problems.length === 0 && !loading;
   const submit = (status: string) => save.mutate(status, {
     onSuccess: id => { onClose(); nav(`/sales?tab=${t === "invoice" ? "invoices" : t === "quote" ? "quotes" : "orders"}&id=${id}`); },
   });
@@ -191,13 +206,18 @@ function SalesDocFormInner({ open, onClose, docType = "invoice", initial, prefil
           </Field>
           <Field label={t === "invoice" ? "Order number / reference" : "Reference#"}><Input value={f.reference_no ?? ""} onChange={e => setF({ ...f, reference_no: e.target.value })} placeholder={t === "invoice" ? "e.g. WO 1021" : ""} /></Field>
           <Field label={`${t === "quote" ? "Quote" : t === "sales_order" ? "Sales order" : "Invoice"} date`} required>
-            <Input type="date" value={f.doc_date ?? ""} onChange={e => setF({ ...f, doc_date: e.target.value, ...(t === "invoice" ? { due_date: dueDateFor(e.target.value, f.payment_terms, f.due_date) } : {}) })} />
+            <Input type="date" value={f.doc_date ?? ""} onChange={e => {
+              const d = e.target.value;
+              // keep the expiry after the quote date (it moves with the date when it would fall before it)
+              const exp = t === "quote" && f.expiry_date && d && f.expiry_date < d ? addDays(d, 15) : f.expiry_date;
+              setF({ ...f, doc_date: d, expiry_date: exp, ...(t === "invoice" ? { due_date: dueDateFor(d, f.payment_terms, f.due_date && f.due_date < d ? d : f.due_date) } : {}) });
+            }} />
           </Field>
-          {t === "quote" && <Field label="Expiry date"><Input type="date" value={f.expiry_date ?? ""} min={f.doc_date} onChange={e => setF({ ...f, expiry_date: e.target.value })} /></Field>}
+          {t === "quote" && <Field label="Expiry date" error={f.expiry_date && f.doc_date && f.expiry_date < f.doc_date ? "Must be on or after the quote date" : null}><Input type="date" value={f.expiry_date ?? ""} min={f.doc_date} onChange={e => setF({ ...f, expiry_date: e.target.value })} /></Field>}
           {t === "sales_order" && <Field label="Expected completion / shipment"><Input type="date" value={f.expected_date ?? ""} onChange={e => setF({ ...f, expected_date: e.target.value })} /></Field>}
           {t === "invoice" && <Field label="Terms"><Select value={f.payment_terms || "due_on_receipt"} onChange={e => setF({ ...f, payment_terms: e.target.value, due_date: dueDateFor(f.doc_date, e.target.value, f.due_date) })}>
             {PAYMENT_TERMS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</Select></Field>}
-          {t === "invoice" && <Field label="Due date"><Input type="date" value={f.due_date ?? ""} min={f.doc_date} onChange={e => setF({ ...f, due_date: e.target.value, payment_terms: "custom" })} /></Field>}
+          {t === "invoice" && <Field label="Due date" error={f.due_date && f.doc_date && f.due_date < f.doc_date ? "Must be on or after the invoice date" : null}><Input type="date" value={f.due_date ?? ""} min={f.doc_date} onChange={e => setF({ ...f, due_date: e.target.value, payment_terms: "custom" })} /></Field>}
           <Field label="Place of supply"><Select value={f.place_of_supply || companyState} onChange={e => setF({ ...f, place_of_supply: e.target.value })}>
             {STATES.map(([c, nm]) => <option key={c} value={c}>[{c}] {nm}</option>)}</Select></Field>
           <Field label="Subject" className="col-span-2 md:col-span-3"><Input value={f.subject ?? ""} onChange={e => setF({ ...f, subject: e.target.value })} placeholder="Let your customer know what this is for" /></Field>
@@ -205,7 +225,7 @@ function SalesDocFormInner({ open, onClose, docType = "invoice", initial, prefil
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
           <Field label="Billing address"><Textarea rows={3} value={f.billing_address ?? ""} onChange={e => setF({ ...f, billing_address: e.target.value })} /></Field>
           <Field label="Shipping address (Ship To)"><Textarea rows={3} value={f.shipping_address ?? ""} onChange={e => setF({ ...f, shipping_address: e.target.value })} /></Field>
-          <Field label="Customer GSTIN (printed)"><Input value={f.customer_gstin ?? ""} maxLength={15} onChange={e => setF({ ...f, customer_gstin: e.target.value.toUpperCase() })} /></Field>
+          <Field label="Customer GSTIN (printed)" error={gstErr}><Input value={f.customer_gstin ?? ""} maxLength={15} onChange={e => setF({ ...f, customer_gstin: e.target.value.toUpperCase() })} /></Field>
         </div>
 
         <div className="rounded-lg border border-slate-200">
@@ -224,10 +244,10 @@ function SalesDocFormInner({ open, onClose, docType = "invoice", initial, prefil
                   {l.max !== undefined && <div className={cx("mt-1 text-xs", n(l.qty) > l.max + 0.0005 ? "text-red-600" : "text-ink-500")}>From sales order · {qty(l.max)} still to invoice</div>}
                 </td>
                 <td className="px-1 py-2"><Input aria-label={`HSN ${k + 1}`} value={l.hsn} onChange={e => setLine(k, { hsn: e.target.value })} /></td>
-                <td className="px-1 py-2"><Input aria-label={`Qty ${k + 1}`} type="number" min="0" step="any" className="text-right" value={l.qty} onChange={e => setLine(k, { qty: e.target.value })} /></td>
+                <td className="px-1 py-2"><Input aria-label={`Qty ${k + 1}`} type="number" min="0" step="any" className={cx("text-right", nameOf(l) && n(l.qty) <= 0 && "border-red-400")} value={l.qty} onChange={e => setLine(k, { qty: e.target.value })} /></td>
                 <td className="px-1 py-2"><Input aria-label={`Unit ${k + 1}`} value={l.unit} onChange={e => setLine(k, { unit: e.target.value })} placeholder="nos" /></td>
                 <td className="px-1 py-2"><MoneyInput aria-label={`Rate ${k + 1}`} value={l.rate} onChange={v => setLine(k, { rate: v })} /></td>
-                <td className="px-1 py-2"><Input aria-label={`Discount ${k + 1}`} type="number" min="0" max="100" step="any" className="text-right" value={l.discount_percent} onChange={e => setLine(k, { discount_percent: e.target.value })} /></td>
+                <td className="px-1 py-2"><Input aria-label={`Discount ${k + 1}`} type="number" min="0" max="100" step="any" className={cx("text-right", (n(l.discount_percent) < 0 || n(l.discount_percent) > 100) && "border-red-400")} value={l.discount_percent} onChange={e => setLine(k, { discount_percent: e.target.value })} /></td>
                 <td className="px-1 py-2"><Select aria-label={`GST ${k + 1}`} className="min-w-[100px] pr-7" value={l.gst_percent} onChange={e => setLine(k, { gst_percent: e.target.value })}>
                   {[...new Set([...GST_RATES, String(n(l.gst_percent))])].map(g => <option key={g} value={g}>{g === "0" ? "No GST" : `${g}%`}</option>)}</Select></td>
                 <td className="px-3 py-2 pt-3 text-right font-medium tabular-nums">{inr(lineAmount(l))}</td>
@@ -257,6 +277,12 @@ function SalesDocFormInner({ open, onClose, docType = "invoice", initial, prefil
           </div>
         </div>
         {overMax && <div className="rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">"{nameOf(overMax)}": only {qty(overMax.max)} is still to be invoiced on the sales order.</div>}
+        {problems.length > 0 && f.customer_id && (
+          <div role="alert" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+            <div className="font-medium">To save, fix:</div>
+            <ul className="ml-4 list-disc">{problems.map(p => <li key={p}>{p}</li>)}</ul>
+          </div>
+        )}
       </form>
     </Modal>
     <PartyForm open={addCust} onClose={() => setAddCust(false)} type="client" onSaved={id => { customers.refetch().then(() => setF(x => ({ ...x, customer_id: id }))); toast.success("Customer added — fill in the rest"); }} />

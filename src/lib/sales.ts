@@ -18,6 +18,16 @@ export const STATES: [string, string][] = [
 ];
 export const stateName = (code?: string | null) => STATES.find(s => s[0] === code)?.[1] ?? (code ?? "");
 export const stateLabel = (code?: string | null) => code ? `${stateName(code)} (${code})` : "";
+/** GSTIN: 2-digit state + PAN (5 letters, 4 digits, 1 letter) + entity no. + Z + check character, e.g. 33AAOCB3181E1ZU. */
+export const GSTIN_RE = /^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
+export function gstinProblem(g?: string | null) {
+  const v = (g ?? "").trim().toUpperCase();
+  if (!v) return null;
+  if (v.length !== 15) return `GSTIN must be 15 characters (it has ${v.length}).`;
+  if (!GSTIN_RE.test(v)) return "GSTIN format looks wrong — e.g. 33AAOCB3181E1ZU (state code, PAN, 1, Z, check letter).";
+  if (!STATES.some(st => st[0] === v.slice(0, 2))) return `GSTIN starts with ${v.slice(0, 2)}, which is not a state code.`;
+  return null;
+}
 export const stateFromGstin = (g?: string | null) => (/^\d\d/.test(g ?? "") ? (g as string).slice(0, 2) : "");
 
 export const GST_TREATMENT: [string, string][] = [

@@ -2,6 +2,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, Download, Search } from "lucide-react";
 import { cx, Empty, Loading, ErrorBox } from "./ui";
 import { inr, n } from "@/lib/format";
+import { natural } from "@/lib/sort";
 import { downloadCsv } from "@/lib/csv";
 import type { Row } from "@/lib/data";
 
@@ -57,9 +58,9 @@ export function DataTable<T extends Row>({ rows, cols, loading, error, onRowClic
       if (c) {
         list = [...list].sort((a, b) => {
           const va = valueOf(c, a), vb = valueOf(c, b);
-          const na = typeof va === "number" || c.money ? n(va) : String(va ?? "").toLowerCase();
-          const nb = typeof vb === "number" || c.money ? n(vb) : String(vb ?? "").toLowerCase();
-          const r = na < nb ? -1 : na > nb ? 1 : 0;
+          const num = typeof va === "number" || typeof vb === "number" || c.money;
+          // text sorts "naturally": L-007, L-18, L-100 (numbers inside text compare as numbers)
+          const r = num ? Math.sign(n(va) - n(vb)) : natural.compare(String(va ?? ""), String(vb ?? ""));
           return sort.desc ? -r : r;
         });
       }

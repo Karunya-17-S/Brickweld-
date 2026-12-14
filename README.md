@@ -84,7 +84,7 @@ You need: a Supabase account, a Vercel account, Node 18+ on your PC, and this fo
 ### Step 1 — Create a new Supabase project
 supabase.com → **New project** → name `brickweld`, region **Mumbai (ap-south-1)**, set a strong DB password → Create.
 
-### Step 2 — Create the database (run the 12 migration files in order)
+### Step 2 — Create the database (run the 13 migration files in order)
 
 **Option A — SQL Editor (no tools needed):**
 Supabase → **SQL Editor** → New query. Paste and **Run** each file in this exact order:
@@ -102,6 +102,7 @@ supabase/migrations/0009_expense_items_gst_detail.sql
 supabase/migrations/0010_indent_status.sql
 supabase/migrations/0011_sales.sql
 supabase/migrations/0012_signature.sql
+supabase/migrations/0013_attendance_fixes.sql
 ```
 
 Each one should say *Success*.
