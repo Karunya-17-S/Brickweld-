@@ -10,6 +10,7 @@ import { Select, Input, MiniField, Loading, Empty, cx } from "@/components/ui";
 import { ProjectSelect, PartySelect, AccountSelect, CategorySelect, useProjects, useAccounts, useEmployees, useTeams } from "@/components/pickers";
 import { gstSplit } from "@/components/gst";
 import { groupWageBatches } from "@/lib/batches";
+import { useBrand } from "@/components/Layout";
 import { stateLabel, STATUS_LABEL, statementLines, r2 } from "@/lib/sales";
 
 type Key = "sales_customer" | "sales_item" | "sales_register" | "payments_rcvd" | "cust_balances" | "ar_ageing" | "cust_statement" | "gst" | "pnl" | "daybook" | "account" | "payables" | "receivables" | "wages" | "purchases" | "contractor" | "party" | "expenses" | "attendance" | "materials";
@@ -48,6 +49,7 @@ const PRESETS: [string, () => [string, string]][] = [
 
 export function ReportsPage() {
   const { role } = useAuth();
+  const brand = useBrand();
   const fin = can.money(role);
   const [sp, setSp] = useSearchParams();
   const list = REPORTS.filter(r => fin || !r.fin);
@@ -122,11 +124,11 @@ export function ReportsPage() {
         <div className="p-6 print:p-0">
           <div className="rounded-lg border border-slate-200 bg-white print:border-0">
             <div className="border-b border-slate-200 px-6 py-5 text-center">
-              <div className="text-xs font-semibold uppercase tracking-wider text-ink-500">Brickweld Private Limited</div>
+              <div className="text-xs font-semibold uppercase tracking-wider text-ink-500">{brand.name}</div>
               <div className="mt-1 text-xl font-semibold">{def.label}</div>
               <div className="mt-0.5 text-sm text-ink-500">{needsRange ? (from === "2000-01-01" ? "All time" : `${fmtDate(from)} to ${fmtDate(to)}`) : `As on ${fmtDate(todayISO())}`}</div>
             </div>
-            <div className="p-0">
+            <div className="p-0" data-print={["wages", "pnl", "attendance"].includes(key) ? "landscape" : undefined}>
               {key === "pnl" && <PnL {...props} />}
               {key === "sales_customer" && <SalesByCustomer {...props} />}
               {key === "sales_item" && <SalesByItem {...props} />}
@@ -204,14 +206,15 @@ function PnL({ from, to, basis, gstMode: gm, setCsv }: P) {
   const projects = useProjects();
   const fin = useList("project_financials", { select: "project_id,contract_value", order: [{ col: "project_id" }] });
   const tx = useList("v_transactions", { select: "id,category,amount,project_id,is_void,txn_date", gte: { txn_date: from }, lte: { txn_date: to }, inList: { category: ["expense", "other_income"] } });
-  const sales = useList("sales_docs", { select: "id,project_id,subtotal,tax_amount,adjustment,total,doc_date,status,is_void", eq: { doc_type: "invoice" }, gte: { doc_date: from }, lte: { doc_date: to }, enabled: basis === "invoiced" });
+  const sales = useList("sales_docs", { select: "id,doc_no,project_id,subtotal,tax_amount,adjustment,total,doc_date,status,is_void", eq: { doc_type: "invoice" }, gte: { doc_date: from }, lte: { doc_date: to }, enabled: basis === "invoiced" });
   const rcpts = useList("v_project_receipts", { select: "project_id,amount,txn_date,transaction_id", gte: { txn_date: from }, lte: { txn_date: to }, order: [{ col: "txn_date" }], enabled: basis === "received" });
   const expIds = (tx.data ?? []).filter(t => t.category === "expense" && !t.is_void).map(t => t.id);
   const expTax = useList("expense_items", { select: "transaction_id,tax", inList: { transaction_id: expIds }, enabled: gstMode === "excl" && expIds.length > 0 });
   const bills = useList("v_bill_balances", { select: "id,bill_type,project_id,subtotal,tax_amount,total,retention,other_deductions,is_void,bill_date,balance", gte: { bill_date: from }, lte: { bill_date: to } });
   const wages = useList("v_wage_lines", { select: "id,project_id,wage,day_value,work_date", gte: { work_date: from }, lte: { work_date: to } });
   const adj = useList("wage_adjustments", { select: "id,project_id,kind,amount,adj_date", gte: { adj_date: from }, lte: { adj_date: to } });
-  const adv = useList("v_transactions", { select: "id,amount,is_void,txn_date", eq: { category: "labour_advance" }, gte: { txn_date: from }, lte: { txn_date: to } });
+  // all advances to date (per worker and site) → given / recovered / still to recover; balances are to date too
+  const adv = useList("v_transactions", { select: "id,amount,is_void,txn_date,employee_id,project_id", eq: { category: "labour_advance" }, order: [{ col: "txn_date" }] });
   const lab = useList("v_labour_balances", { select: "employee_id,balance", order: [{ col: "employee_id" }] });
   const loading = [tx, bills, wages, adj, projects, adv, lab, sales, rcpts, expTax].some(q => q.isLoading && q.fetchStatus !== "idle");
   const rows = useMemo(() => {
@@ -237,13 +240,35 @@ function PnL({ from, to, basis, gstMode: gm, setCsv }: P) {
   const office = rows.filter(r => r.kind === "office");
   const sum = (list: Row[], k: string) => list.reduce((s, r) => s + n(r[k]), 0);
   const siteProfit = sum(sites, "profit"), officeCost = sum(office, "cost") - sum(office, "income");
-  const advGiven = (adv.data ?? []).filter(t => !t.is_void).reduce((t, x) => t + n(x.amount), 0);
-  const advOutstanding = (lab.data ?? []).reduce((t, x) => t + Math.max(0, -n(x.balance)), 0);
+  const advAll = (adv.data ?? []).filter(t => !t.is_void);
+  const inPeriod = (t: Row) => t.txn_date >= from && t.txn_date <= to;
+  const advGivenPeriod = advAll.filter(inPeriod).reduce((t, x) => t + n(x.amount), 0);
+  const advGiven = advAll.reduce((t, x) => t + n(x.amount), 0);
+  // a worker's minus balance counts as advance only up to the advances they took (more than that is overpaid wages)
+  const advByEmp = new Map<string, number>(); for (const t of advAll) advByEmp.set(t.employee_id, (advByEmp.get(t.employee_id) ?? 0) + n(t.amount));
+  const outstandingBy = new Map<string, number>((lab.data ?? []).map(x => [x.employee_id, Math.min(Math.max(0, -n(x.balance)), advByEmp.get(x.employee_id) ?? 0)]));
+  const advOutstanding = [...outstandingBy.values()].reduce((a, b) => a + b, 0);
+  const advRecovered = Math.max(0, advGiven - advOutstanding);
+  // what is still to recover, by site: each worker's latest advances are taken as the ones not yet recovered
+  const advBySite = new Map<string, { given: number; open: number }>();
+  for (const t of advAll) { const k = t.project_id ?? "none"; const c = advBySite.get(k) ?? { given: 0, open: 0 }; if (inPeriod(t)) c.given += n(t.amount); advBySite.set(k, c); }
+  for (const [emp, owe] of outstandingBy) {
+    let left = owe;
+    for (const t of [...advAll].filter(x => x.employee_id === emp).reverse()) {
+      if (left <= 0) break;
+      const take = Math.min(left, n(t.amount)); left -= take;
+      const k = t.project_id ?? "none"; const c = advBySite.get(k) ?? { given: 0, open: 0 }; c.open += take; advBySite.set(k, c);
+    }
+  }
+  const pname = (id: string) => { const p = (projects.data ?? []).find(x => x.id === id); return p ? p.name : "No site recorded"; };
+  const advMemo = [...advBySite.entries()].filter(([, c]) => c.given > 0.009 || c.open > 0.009).sort((a, b) => b[1].open - a[1].open);
+  const noSiteSales = basis === "invoiced" ? (sales.data ?? []).filter(d => !d.is_void && d.status !== "draft" && !d.project_id) : [];
+  const noSiteAmt = noSiteSales.reduce((t, d) => t + (gstMode === "excl" ? n(d.subtotal) + n(d.adjustment) : n(d.total)), 0);
   return (
     <div>
       <RTable rows={sites} setCsv={setCsv} empty="No income or cost in this period"
         cols={[
-          { h: "Project", v: r => r.code ? `${r.name} (${r.code})` : r.name, bold: true },
+          { h: "Project", v: r => r.code && r.code.toLowerCase() !== String(r.name).toLowerCase() ? `${r.name} (${r.code})` : r.name, bold: true },
           { h: basis === "invoiced" ? `Sales (invoiced${gstMode === "excl" ? ", excl. GST" : ", incl. GST"})` : "Received from client", v: r => r.income, money: true, total: true },
           { h: "Material", v: r => r.material, money: true, total: true },
           { h: "Contractors", v: r => r.contractor, money: true, total: true },
@@ -256,20 +281,36 @@ function PnL({ from, to, basis, gstMode: gm, setCsv }: P) {
           { h: "Contract value", v: r => r.contract || null, money: true },
         ]} />
       <div className="flex flex-col gap-6 border-t border-slate-200 p-6 text-sm md:flex-row md:items-start md:justify-between">
-      <div className="max-w-md rounded-lg border border-amber-200 bg-amber-50/60 p-4">
-        <div className="mb-2 font-semibold text-ink-900">Wage advances</div>
-        <div className="flex justify-between"><span>Given in this period</span><span className="tabular-nums">{inr(advGiven)}</span></div>
-        <div className="flex justify-between"><span>Outstanding (not yet recovered)</span><span className="tabular-nums">{inr(advOutstanding)}</span></div>
+      <div className="max-w-md space-y-4">
+      <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-4">
+        <div className="mb-2 font-semibold text-ink-900">Wage advances <span className="font-normal text-ink-500">(to date)</span></div>
+        <div className="flex justify-between"><span>Given</span><span className="tabular-nums">{inr(advGiven)}</span></div>
+        <div className="flex justify-between"><span>Recovered against wages</span><span className="tabular-nums">− {inr(advRecovered)}</span></div>
+        <div className="flex justify-between border-t border-amber-200 pt-1 font-semibold"><span>Still to recover</span><span className="tabular-nums">{inr(advOutstanding)}</span></div>
+        <div className="mt-1 text-xs text-ink-500">Given in this period: {inr(advGivenPeriod)}</div>
         <div className="mt-2 text-xs text-ink-600">An advance is cash paid out early and cut from the worker's next wages. The wages are already counted in Labour, so advances are <b>not added to cost</b> again — that would count them twice.</div>
+      </div>
+      {advMemo.length > 0 && (
+        <div className="rounded-lg border border-slate-200 p-4">
+          <div className="mb-2 font-semibold text-ink-900">Memo: advances recoverable from wages, by site <span className="font-normal text-ink-500">(not a cost)</span></div>
+          <table className="w-full text-[13px]"><thead><tr className="text-left text-xs text-ink-500"><th className="py-1">Site</th><th className="py-1 text-right">Given in period</th><th className="py-1 text-right">Still to recover</th></tr></thead>
+            <tbody>{advMemo.map(([pid, c]) => <tr key={pid} className="border-t border-slate-100"><td className={cx("py-1", pid === "none" && "text-amber-700")}>{pid === "none" ? "No site recorded (older entries)" : pname(pid)}</td>
+              <td className="py-1 text-right tabular-nums">{inr(c.given)}</td><td className="py-1 text-right tabular-nums">{inr(c.open)}</td></tr>)}</tbody></table>
+          <div className="mt-1 text-[11px] text-ink-500">A worker's most recent advances are counted as the ones still to recover.</div>
+        </div>
+      )}
       </div>
       <div className="w-full max-w-md space-y-1.5">
         <div className="flex justify-between"><span>Profit from sites</span><span className="tabular-nums">{inr(siteProfit)}</span></div>
-        <div className="flex justify-between"><span>Less: Head office & overhead (net)</span><span className="tabular-nums">− {inr(officeCost)}</span></div>
+        {officeCost >= 0
+          ? <div className="flex justify-between"><span>Less: Head office & overhead (net cost)</span><span className="tabular-nums">− {inr(officeCost)}</span></div>
+          : <div className="flex justify-between"><span>Add: Head office (net income{noSiteAmt > 0 ? ", incl. sales with no site" : ""})</span><span className="tabular-nums">+ {inr(-officeCost)}</span></div>}
         <div className={cx("flex justify-between border-t border-slate-300 pt-2 text-base font-semibold", siteProfit - officeCost < 0 ? "text-red-600" : "text-emerald-700")}><span>Net profit / loss</span><span className="tabular-nums">{inr(siteProfit - officeCost)}</span></div>
         <div className="pt-2 text-xs text-ink-500">{basis === "invoiced"
           ? <>Income is invoices dated in the period (sent, not void; drafts left out){gstMode === "excl" ? ", without GST — GST collected belongs to the government. Costs are also without the GST you can claim back" : ", with GST"}. </>
           : <>Income is money received from customers in the period (incl. TDS deducted by them; including GST). </>}
-          Material and contractor costs are bills dated in the period (including retention). Labour is wages earned from attendance (split by site when a worker works at two sites in a day); transport and other allowances are shown separately. MD investment, drawings and transfers are not income or cost.</div>
+          Material and contractor costs are bills dated in the period (including retention).
+          {noSiteSales.length > 0 && <div className="mt-2 rounded-md bg-red-50 px-3 py-2 font-medium text-red-700">{noSiteSales.length} invoice(s) worth {inr(noSiteAmt)} have no project, so their sales show under Head office instead of the site ({noSiteSales.map(d => d.doc_no).slice(0, 8).join(", ")}{noSiteSales.length > 8 ? "…" : ""}). Open each in Sales → Invoices → Edit and choose the project.</div>} Labour is wages earned from attendance (split by site when a worker works at two sites in a day); transport and other allowances are shown separately. MD investment, drawings and transfers are not income or cost.</div>
       </div>
       </div>
     </div>
@@ -670,7 +711,7 @@ function WageRegister({ from, to, project, team, setCsv }: P) {
   const lines = useList("v_wage_lines", { select: "id,employee_id,project_id,day_value,wage,work_date", lte: { work_date: to } });
   const adj = useList("wage_adjustments", { select: "id,employee_id,kind,amount,project_id,adj_date", lte: { adj_date: to } });
   const tx = useList("v_transactions", { select: "id,employee_id,category,amount,is_void,txn_date", inList: { category: ["wage_payment", "labour_advance"] }, lte: { txn_date: to } });
-  const code = (id: string) => (projects.data ?? []).find(p => p.id === id)?.code ?? "?";
+  const siteName = (id: string) => { const p = (projects.data ?? []).find(p => p.id === id); return p ? (p.name || p.code) : "?"; };
   const rows = useMemo(() => (emps.data ?? []).filter(e => !team || e.team_id === team).map(e => {
     const L = (lines.data ?? []).filter(x => x.employee_id === e.id), A = (adj.data ?? []).filter(x => x.employee_id === e.id), T = (tx.data ?? []).filter(x => x.employee_id === e.id && !x.is_void);
     const inP = (d: string) => d >= from && d <= to;
@@ -681,7 +722,7 @@ function WageRegister({ from, to, project, team, setCsv }: P) {
     const LS = project ? LP.filter(x => x.project_id === project) : LP;   // site filter: that site's days & earnings
     const bySite = new Map<string, { d: number; w: number }>();
     for (const x of LP) { const c = bySite.get(x.project_id) ?? { d: 0, w: 0 }; c.d += n(x.day_value); c.w += n(x.wage); bySite.set(x.project_id, c); }
-    const sites = [...bySite.entries()].sort((a, b) => b[1].d - a[1].d).map(([pid, c]) => `${code(pid)} ${qty(c.d)}d ${inr(c.w)}`).join(" · ");
+    const sites = [...bySite.entries()].filter(([, c]) => c.d > 0.0001 || Math.abs(c.w) > 0.009).sort((a, b) => b[1].d - a[1].d).map(([pid, c]) => `${siteName(pid)} ${qty(c.d)}d ${inr(c.w)}`).join(" · ");
     const earned = LS.reduce((s, x) => s + n(x.wage), 0), earnedAll = LP.reduce((s, x) => s + n(x.wage), 0);
     const allow = AP.filter(x => x.kind === "allowance").reduce((s, x) => s + n(x.amount), 0), ded = AP.filter(x => x.kind === "deduction").reduce((s, x) => s + n(x.amount), 0);
     const adv = TP.filter(x => x.category === "labour_advance").reduce((s, x) => s + n(x.amount), 0), paid = TP.filter(x => x.category === "wage_payment").reduce((s, x) => s + n(x.amount), 0);

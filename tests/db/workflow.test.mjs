@@ -387,6 +387,38 @@ console.log("\n15. Indent status follows its purchase orders (07 Dec feedback)")
   check("PO cancelled → indent back to Approved (ready to order again)", await st(ind2) === "approved");
 }
 
+console.log("\n16. 16 Dec: advances / wages carry a site, master deletes, machine history");
+{
+  // W[0] got an advance on 24 Nov with no project → filled from their latest attendance on or before that date
+  const adv = await one("acc", "SELECT project_id FROM transactions WHERE employee_id=$1 AND category='labour_advance' ORDER BY created_at LIMIT 1", [W[0]]);
+  const lastSite = await one("acc", "SELECT project_id FROM attendance WHERE employee_id=$1 AND work_date <= '2026-11-24' ORDER BY work_date DESC LIMIT 1", [W[0]]);
+  check("Advance with no site takes the worker's latest attendance site", !!adv.project_id && (!lastSite || adv.project_id === lastSite.project_id), J({ adv, lastSite }));
+  const fresh = (await one("acc", "INSERT INTO employees(code,name) VALUES ('NOATT-1','No Attendance Yet') RETURNING id")).id;
+  const r = await as("acc", "SELECT pay_wages($1,'2026-12-10',NULL,'cash',NULL,NULL,$2,'labour_advance')", [petty.id, J([{ employee_id: fresh, amount: 100 }])]);
+  check("Advance to a worker with no attendance and no site is refused with a clear message", !!r.error && /Choose the site for No Attendance Yet/.test(r.error), r.error);
+  await must("acc", "SELECT pay_wages($1,'2026-12-10',NULL,'cash',NULL,NULL,$2,'labour_advance')", [petty.id, J([{ employee_id: fresh, amount: 100, project_id: proj.id }])]);
+  check("…and accepted once the site is given", (await one("acc", "SELECT project_id FROM transactions WHERE employee_id=$1", [fresh])).project_id === proj.id);
+
+  for (const t of ["expense_categories", "job_types", "materials"]) {
+    const id = (await one("acc", `INSERT INTO ${t}(name) VALUES ('ZZ del ${t}') RETURNING id`)).id;
+    const d = await as("acc", "SELECT soft_delete($1,$2,'test')", [t, id]);
+    check(`Delete works on ${t}`, !d.error, d.error);
+  }
+
+  const m = (await one("acc", "INSERT INTO machines(name,ownership,project_id) VALUES ('ZZ Mixer','owned',$1) RETURNING id", [proj.id])).id;
+  check("New machine starts its history", Number((await one("acc", "SELECT count(*) c FROM machine_movements WHERE machine_id=$1", [m])).c) === 1);
+  await admin("UPDATE machine_movements SET from_date='2026-12-01' WHERE machine_id=$1", [m]);
+  await must("acc", "SELECT move_machine($1,$2,'2026-12-05','Lorry')", [m, otherProj.id]);
+  const h = await must("acc", "SELECT project_id, from_date::text f, to_date::text t, note FROM machine_movements WHERE machine_id=$1 ORDER BY from_date", [m]);
+  check("Move closes the old stay and opens the new one", h.length === 2 && h[0].t === "2026-12-05" && h[1].f === "2026-12-05" && h[1].project_id === otherProj.id && h[1].note === "Lorry", J(h));
+  check("Machine now at the new site", (await one("acc", "SELECT project_id FROM machines WHERE id=$1", [m])).project_id === otherProj.id);
+  check("Move dated before the current stay is refused", !!(await as("acc", "SELECT move_machine($1,$2,'2026-12-02',NULL)", [m, proj.id])).error);
+  check("Supervisor cannot move machines", !!(await as("sup", "SELECT move_machine($1,$2,'2026-12-06',NULL)", [m, proj.id])).error);
+  check("Nobody writes machine_movements directly", !!(await as("md", "INSERT INTO machine_movements(machine_id,project_id,from_date) VALUES ($1,$2,'2026-12-07')", [m, proj.id])).error);
+  await must("acc", "UPDATE machines SET project_id=$2 WHERE id=$1", [m, proj.id]);
+  check("Plain site change is recorded too", Number((await one("acc", "SELECT count(*) c FROM machine_movements WHERE machine_id=$1", [m])).c) === 3);
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) { console.log("\nFailures:\n - " + failures.join("\n - ")); }
 await pool.end();

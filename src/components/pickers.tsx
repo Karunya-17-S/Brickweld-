@@ -20,7 +20,7 @@ export function ProjectSelect({ value, onChange, placeholder = "Select project /
   return (
     <Select value={value} onChange={e => onChange(e.target.value)} {...p}>
       <option value="">{placeholder}</option>
-      {list.map(x => <option key={x.id} value={x.id}>{x.code} · {x.name}{x.kind === "office" ? " (office)" : ""}</option>)}
+      {list.map(x => <option key={x.id} value={x.id}>{projectLabel(x)}{x.kind === "office" ? " (office)" : ""}</option>)}
     </Select>
   );
 }
@@ -104,4 +104,11 @@ export function UnitSelect({ value, onChange, className }: { value: string; onCh
       {UNITS.concat(UNITS.includes(value) || !value ? [] : [value]).map(u => <option key={u} value={u}>{u}</option>)}
     </select>
   );
+}
+
+/** "3033 · SHED Building", or just the name when the code is empty or the same as the name (no "3033 · 3033"). */
+export function projectLabel(p?: Row | null) {
+  if (!p) return "";
+  const code = String(p.code ?? "").trim(), name = String(p.name ?? "").trim();
+  return !code || code.toLowerCase() === name.toLowerCase() ? (name || code) : !name ? code : `${code} · ${name}`;
 }

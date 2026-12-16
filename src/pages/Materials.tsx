@@ -10,6 +10,8 @@ import { DataTable } from "@/components/DataTable";
 import { ProjectSelect, PartySelect, useProjects, useParties } from "@/components/pickers";
 import { useForms } from "@/components/FormHost";
 import { BillDrawer, History, PartyTable, PartyDrawer, TxnDrawer } from "./Accounts";
+import { signBlock } from "@/lib/salesPrint";
+import { useCompany } from "@/components/forms/sales";
 import { BillsTable } from "./Projects";
 import { GST_TYPE_LABEL, gstSplit, type GstType } from "@/components/gst";
 
@@ -181,6 +183,8 @@ function PODrawer({ po, onClose }: { po: Row | null; onClose: () => void }) {
   const { openForm } = useForms();
   const { proj, party } = useNames();
   const items = useList("po_items", { eq: { po_id: po?.id }, order: [{ col: "sort_order" }], enabled: !!po });
+  const company = useCompany().data?.[0];
+  const supplierRow = useList("parties", { select: "id,name,address,gstin", eq: { id: po?.supplier_id }, enabled: !!po?.supplier_id }).data?.[0] ?? (po ? { name: party(po.supplier_id) } : undefined);
   const lines = useRpc<Row[]>("get_po_lines_for_receipt", { p_po: po?.id }, !!po);
   const grns = useList("goods_receipts", { eq: { po_id: po?.id }, order: [{ col: "grn_date", asc: false }], enabled: !!po });
   const bills = useList("v_bill_balances", { inList: { grn_id: (grns.data ?? []).map(g => g.id) }, enabled: !!grns.data?.length });
@@ -196,7 +200,7 @@ function PODrawer({ po, onClose }: { po: Row | null; onClose: () => void }) {
     <Drawer open onClose={onClose} width="max-w-4xl" title={<span>{po.po_no} <StatusBadge status={po.status} /></span>} subtitle={`${party(po.supplier_id)} · ${proj(po.project_id)?.name ?? ""} · ${fmtDate(po.po_date)}`}
       actions={<>
         {canReceive && <button className="btn-primary py-1.5" onClick={() => { onClose(); openForm("grn", { poId: po.id }); }}><PackageCheck className="h-4 w-4" /> Receive goods</button>}
-        <button className="btn-secondary py-1.5" onClick={() => printPO(po, items.data ?? [], party(po.supplier_id), proj(po.project_id))}><Printer className="h-4 w-4" /> Print</button>
+        <button className="btn-secondary py-1.5" onClick={() => printPO(po, items.data ?? [], supplierRow, proj(po.project_id), company ?? {})}><Printer className="h-4 w-4" /> Print</button>
         {po.status === "issued" && !(grns.data ?? []).length && <button className="btn-secondary py-1.5" onClick={() => { onClose(); openForm("po", { initial: { ...po, items: items.data } }); }}>Edit</button>}
         {canReceive && <button className="btn-secondary py-1.5" onClick={() => setAct("cancel")}>Cancel PO</button>}
         {!(grns.data ?? []).length && <button className="btn-ghost py-1.5 text-red-600" onClick={() => setAct("delete")}>Delete</button>}
@@ -205,11 +209,11 @@ function PODrawer({ po, onClose }: { po: Row | null; onClose: () => void }) {
         <KV items={[["Expected", fmtDate(po.expected_date)], ["GST type", GST_TYPE_LABEL[(po.gst_type as GstType) ?? "intra"]], ["Terms", po.terms], ["Notes", po.notes]]} />
         <Section title="Items">
           <table className="w-full text-sm">
-            <thead><tr><th className="th">Material</th><th className="th">HSN</th><th className="th text-right">Ordered</th><th className="th text-right">Received</th><th className="th text-right">Pending</th><th className="th text-right">Rate</th><th className="th text-right">GST</th><th className="th text-right">Amount</th></tr></thead>
+            <thead><tr><th className="th">Material</th><th className="th">HSN</th><th className="th text-right">Ordered</th><th className="th text-right">Received</th><th className="th text-right">Pending</th><th className="th text-right">Rate</th><th className="th text-right">GST</th><th className="th text-right" title="Before GST — GST is shown under the sub total">Amount (taxable)</th></tr></thead>
             <tbody>{(items.data ?? []).map(i => { const l = pend(i.id); return (
               <tr key={i.id}><td className="td">{i.material_name}</td><td className="td text-ink-500">{i.hsn ?? "—"}</td><td className="td text-right">{qty(i.qty)} {i.unit}</td>
                 <td className="td text-right">{qty(l?.received ?? 0)}</td><td className={cx("td text-right", n(l?.pending) > 0 && "font-medium text-amber-700")}>{qty(l?.pending ?? i.qty)}</td>
-                <td className="td text-right tabular-nums">{inr(i.rate)}</td><td className="td text-right">{n(i.gst_percent)}%</td><td className="td text-right tabular-nums">{inr(n(i.amount) + n(i.tax))}</td></tr>); })}</tbody>
+                <td className="td text-right tabular-nums">{inr(i.rate)}</td><td className="td text-right">{n(i.gst_percent)}%</td><td className="td text-right tabular-nums">{inr(i.amount)}</td></tr>); })}</tbody>
             <tfoot className="text-sm">
               <tr><td colSpan={7} className="px-4 py-1 text-right text-ink-500">Sub total</td><td className="px-4 py-1 text-right tabular-nums">{inr(po.subtotal)}</td></tr>
               {n(po.tax_amount) === 0 ? null : po.gst_type === "inter"
@@ -241,19 +245,29 @@ function PODrawer({ po, onClose }: { po: Row | null; onClose: () => void }) {
 }
 
 function esc(s: unknown) { return String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!)); }
-function printPO(po: Row, items: Row[], supplier: string, project?: Row) {
+function printPO(po: Row, items: Row[], supplier: Row | undefined, project: Row | undefined, company: Row) {
   const w = window.open("", "_blank");
   if (!w) return;
-  const rows = items.map((i, k) => `<tr><td>${k + 1}</td><td>${esc(i.material_name)}</td><td>${esc(i.hsn ?? "")}</td><td class=r>${qty(i.qty)} ${esc(i.unit)}</td><td class=r>${inr(i.rate)}</td><td class=r>${n(i.gst_percent)}%</td><td class=r>${inr(n(i.amount) + n(i.tax))}</td></tr>`).join("");
+  // Amount = taxable value (qty × rate); the GST rows below carry the tax, so the lines add up to the sub total.
+  const rows = items.map((i, k) => `<tr><td>${k + 1}</td><td>${esc(i.material_name)}</td><td>${esc(i.hsn ?? "")}</td><td>${esc(i.unit ?? "")}</td><td class=r>${qty(i.qty)}</td><td class=r>${inr(i.rate)}</td><td class=r>${n(i.gst_percent)}%</td><td class=r>${inr(i.amount)}</td></tr>`).join("");
+  const sp = gstSplit(po.tax_amount, po.gst_type ?? "intra");
+  const name = company.company_name || "Brickweld Private Limited";
   w.document.write(`<!doctype html><html><head><title>${esc(po.po_no)}</title><style>
-    body{font-family:Inter,Arial,sans-serif;color:#1e2235;margin:40px;font-size:13px}h1{font-size:22px;margin:0}table{width:100%;border-collapse:collapse;margin-top:20px}
-    th,td{border-bottom:1px solid #e2e8f0;padding:8px;text-align:left}th{background:#f8fafc;font-size:11px;text-transform:uppercase;color:#64748b}.r{text-align:right}
-    .top{display:flex;justify-content:space-between}.muted{color:#64748b}</style></head><body>
-    <div class=top><div><h1>Brickweld Private Limited</h1><div class=muted>Purchase Order</div></div><div class=r><b>${esc(po.po_no)}</b><br>${fmtDate(po.po_date)}</div></div>
-    <p><b>To:</b> ${esc(supplier)}<br><b>Deliver to:</b> ${esc(project?.name)} ${esc(project?.site_address ?? "")}${po.expected_date ? `<br><b>Expected by:</b> ${fmtDate(po.expected_date)}` : ""}</p>
-    <table><thead><tr><th>#</th><th>Material</th><th>HSN</th><th class=r>Qty</th><th class=r>Rate</th><th class=r>GST</th><th class=r>Amount</th></tr></thead><tbody>${rows}</tbody>
-    <tfoot><tr><td colspan=6 class=r>Sub total</td><td class=r>${inr(po.subtotal)}</td></tr>${po.gst_type === "inter" ? `<tr><td colspan=6 class=r>IGST</td><td class=r>${inr(po.tax_amount)}</td></tr>` : `<tr><td colspan=6 class=r>CGST</td><td class=r>${inr(gstSplit(po.tax_amount, "intra").cgst)}</td></tr><tr><td colspan=6 class=r>SGST</td><td class=r>${inr(gstSplit(po.tax_amount, "intra").sgst)}</td></tr>`}<tr><td colspan=6 class=r><b>Total</b></td><td class=r><b>${inr(po.total)}</b></td></tr></tfoot></table>
-    ${po.terms ? `<p><b>Terms:</b> ${esc(po.terms)}</p>` : ""}<p style="margin-top:60px" class=r>Authorised signatory</p>
+    @page{size:A4;margin:12mm}
+    body{font-family:Inter,Arial,sans-serif;color:#1e2235;margin:0;font-size:12.5px}h1{font-size:20px;margin:0}table{width:100%;border-collapse:collapse;margin-top:16px}
+    th,td{border-bottom:1px solid #e2e8f0;padding:7px 8px;text-align:left;vertical-align:top}th{background:#f8fafc;font-size:11px;text-transform:uppercase;color:#64748b}.r{text-align:right}
+    .top{display:flex;justify-content:space-between;gap:16px;align-items:flex-start}.co{display:flex;gap:14px;align-items:flex-start}.co img{max-width:120px;max-height:70px;object-fit:contain}
+    .muted{color:#64748b}.small{font-size:11px}.title{font-size:22px;font-weight:600;letter-spacing:.5px}.box{border:1px solid #e2e8f0;border-radius:6px;padding:10px 12px;margin-top:14px;display:flex;gap:30px}
+    tfoot td{border:0}tr{page-break-inside:avoid}</style></head><body>
+    <div class=top><div class=co>${company.logo_data ? `<img src="${esc(company.logo_data)}" alt="">` : ""}<div><h1>${esc(name)}</h1>
+      <div class="muted small" style="white-space:pre-line">${esc(company.address ?? "")}</div>${company.gstin ? `<div class=small>GSTIN ${esc(company.gstin)}</div>` : ""}${company.phone ? `<div class=small>${esc(company.phone)}</div>` : ""}</div></div>
+      <div class=r><div class=title>PURCHASE ORDER</div><b>${esc(po.po_no)}</b><br>${fmtDate(po.po_date)}</div></div>
+    <div class=box><div><div class="muted small">Supplier</div><b>${esc(supplier?.name)}</b>${supplier?.address ? `<div class=small style="white-space:pre-line">${esc(supplier.address)}</div>` : ""}${supplier?.gstin ? `<div class=small>GSTIN ${esc(supplier.gstin)}</div>` : ""}</div>
+      <div><div class="muted small">Deliver to</div><b>${esc(project?.name)}</b>${project?.site_address ? `<div class=small style="white-space:pre-line">${esc(project.site_address)}</div>` : ""}${po.expected_date ? `<div class=small>Expected by ${fmtDate(po.expected_date)}</div>` : ""}</div></div>
+    <table><thead><tr><th>S.No</th><th>Material</th><th>HSN</th><th>Unit</th><th class=r>Qty</th><th class=r>Rate</th><th class=r>GST</th><th class=r>Amount</th></tr></thead><tbody>${rows}</tbody>
+    <tfoot><tr><td colspan=7 class=r>Sub total</td><td class=r>${inr(po.subtotal)}</td></tr>${po.gst_type === "inter" ? `<tr><td colspan=7 class=r>IGST</td><td class=r>${inr(po.tax_amount)}</td></tr>` : `<tr><td colspan=7 class=r>CGST</td><td class=r>${inr(sp.cgst)}</td></tr><tr><td colspan=7 class=r>SGST</td><td class=r>${inr(sp.sgst)}</td></tr>`}<tr><td colspan=7 class=r><b>Total</b></td><td class=r><b>${inr(po.total)}</b></td></tr></tfoot></table>
+    ${po.terms ? `<p><b>Terms:</b> ${esc(po.terms)}</p>` : ""}
+    <div style="margin-top:28px">${signBlock(company, "right").replace("border-top:1px solid #000;", "")}</div>
     <script>window.onload=()=>window.print()</script></body></html>`);
   w.document.close();
 }

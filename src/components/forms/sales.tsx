@@ -146,6 +146,7 @@ function SalesDocFormInner({ open, onClose, docType = "invoice", initial, prefil
   const problems: string[] = [];
   if (!f.customer_id) problems.push("Choose the customer.");
   if (!f.doc_date) problems.push(`Enter the ${DOC_LABEL[t].toLowerCase()} date.`);
+  if (t === "invoice" && !f.project_id) problems.push("Choose the project / site — sales are counted in that site's profit & loss.");
   if (t === "quote" && f.expiry_date && f.doc_date && f.expiry_date < f.doc_date) problems.push("Expiry date is before the quote date.");
   if (t === "invoice" && f.due_date && f.doc_date && f.due_date < f.doc_date) problems.push("Due date is before the invoice date.");
   const gstErr = gstinProblem(f.customer_gstin);
@@ -185,8 +186,8 @@ function SalesDocFormInner({ open, onClose, docType = "invoice", initial, prefil
               <button type="button" className="btn-secondary whitespace-nowrap py-1.5" onClick={() => setAddCust(true)}><Plus className="h-4 w-4" /> New</button>
             </div>
           </Field>
-          <Field label="Project / site" hint="Used for project P&L and receipts">
-            <ProjectSelect includeOffice={false} value={f.project_id ?? ""} placeholder="No project"
+          <Field label="Project / site" required={t === "invoice"} hint="Used for project P&L and receipts">
+            <ProjectSelect includeOffice={false} value={f.project_id ?? ""} placeholder={t === "invoice" ? "Choose the project / site" : "No project"}
               onChange={v => {
                 const p = (projects.data ?? []).find(x => x.id === v);
                 let h: Row = { ...f, project_id: v, shipping_address: p ? siteText(p) : f.shipping_address };

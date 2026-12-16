@@ -6,6 +6,9 @@ import { AuthProvider } from "./lib/auth";
 import { App } from "./App";
 import { Toaster } from "./components/toast";
 import "./index.css";
+import { installPrintFit } from "./lib/printFit";
+
+(window as unknown as { __printFit: unknown }).__printFit = installPrintFit();
 
 const qc = new QueryClient({
   defaultOptions: { queries: { staleTime: 15_000, retry: 1, refetchOnWindowFocus: true } },

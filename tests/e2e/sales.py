@@ -30,6 +30,10 @@ def login(b, email):
     return page
 
 def field(scope, label): return scope.locator("label", has_text=label).locator("input, select, textarea").first
+def set_site(d):   # invoices need a project / site (16 Dec)
+    sel = d.locator("label", has_text="Project / site").locator("select")
+    if not sel.input_value(): sel.select_option(sel.evaluate("(s) => [...s.options].find(o => o.value).value"))
+
 def combo(scope, name, text, page):
     c = scope.get_by_role("combobox", name=name); c.click(); c.fill(text); page.wait_for_timeout(250); c.press("Enter")
 
@@ -108,6 +112,8 @@ with sync_playwright() as p:
     check("Invoice form copies the lines", d.get_by_label("Item 2", exact=True).input_value() == "Outer Painting")
     check("Due date follows Net 15", field(d, "Due date").input_value() == sql("SELECT (current_date + 15)::text"))
     d.get_by_role("button", name="Round off to the rupee").click()
+    check("Invoice without a project names it and blocks Save", d.get_by_text(re.compile("Choose the project / site")).count() >= 1 and d.get_by_role("button", name="Save and Send").is_disabled())
+    set_site(d)
     d.get_by_role("button", name="Save and Send").click(); acc.wait_for_timeout(1200)
     inv = sql("SELECT id||'|'||doc_no||'|'||status||'|'||total||'|'||quote_id FROM sales_docs WHERE doc_type='invoice' ORDER BY created_at DESC LIMIT 1").split("|")
     check("INV-001 sent for ₹4,61,970 and linked to the quote", inv[1:4] == ["INV-001", "sent", "461970.00"] and inv[4] == q[0], str(inv))
@@ -150,7 +156,7 @@ with sync_playwright() as p:
     acc.goto(BASE + "/sales?tab=invoices"); acc.wait_for_load_state("networkidle")
     acc.get_by_role("button", name="New Invoice").click(); d = acc.get_by_role("dialog")
     combo(d, "Customer", "E2E Roots", acc); d.get_by_label("Item 1", exact=True).fill("Waterproofing"); d.locator("input[aria-label='Rate 1']").fill("20000")
-    d.get_by_role("button", name="Save and Send").click(); acc.wait_for_timeout(1200)
+    set_site(d); d.get_by_role("button", name="Save and Send").click(); acc.wait_for_timeout(1200)
     acc.get_by_role("button", name=re.compile(r"Apply credits \(")).click(); d = acc.get_by_role("dialog")
     d.locator("input[aria-label^='Apply TXN']").first.fill("23600"); d.get_by_role("button", name="Apply credits").click(); acc.wait_for_timeout(1000)
     st = sql("SELECT display_status FROM v_sales_docs WHERE doc_type='invoice' ORDER BY created_at DESC LIMIT 1")
@@ -166,7 +172,7 @@ with sync_playwright() as p:
     check("Invoice from SO shows what is left to invoice", d.get_by_text(re.compile("still to invoice")).count() == 1)
     d.get_by_label("Qty 1").fill("12")
     check("Over-invoicing warned and blocked", d.get_by_role("button", name="Save and Send").is_disabled())
-    d.get_by_label("Qty 1").fill("4"); d.get_by_role("button", name="Save and Send").click(); acc.wait_for_timeout(1200)
+    d.get_by_label("Qty 1").fill("4"); set_site(d); d.get_by_role("button", name="Save and Send").click(); acc.wait_for_timeout(1200)
     so = sql("SELECT status||'|'||invoiced_status FROM v_sales_docs WHERE doc_type='sales_order' ORDER BY created_at DESC LIMIT 1")
     check("SO partly invoiced, still confirmed", so == "confirmed|partially_invoiced", so)
 

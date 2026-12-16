@@ -41,7 +41,7 @@ const CSS = `
 `;
 
 /** "For COMPANY", the signature image, the line "Authorised Signature", then the signatory's name and designation. */
-function signBlock(c: Row, align: "center" | "right") {
+export function signBlock(c: Row, align: "center" | "right") {
   return `<div style="border-top:1px solid #000;padding:8px 16px;display:flex;justify-content:${align === "center" ? "center" : "flex-end"}">
     <div style="display:flex;flex-direction:column;align-items:center;text-align:center;min-width:190px;max-width:260px">
       <div class="small">For ${esc((c.company_name ?? "").toUpperCase())}</div>

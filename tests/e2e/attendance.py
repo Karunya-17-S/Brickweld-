@@ -58,12 +58,12 @@ with sync_playwright() as p:
     tds = row.locator("td")
     days_here = tds.nth(8).inner_text().strip()
     check("'Days here' stays SHED only (1)", days_here == "1", days_here)
-    allsites = tds.nth(9).inner_text()
+    allsites = tds.nth(11).inner_text()
     check("'All sites' shows 1.5 with the split", allsites.startswith("1.5") and "SHED Building 1" in allsites and "SUPRABHAT Farm 0.5" in allsites, repr(allsites))
 
     print("\n2. Edit / remove the other site's entry while SHED (3033) is selected")
     zrow = acc.locator("tr", has_text="Zubair").first
-    zall = zrow.locator("td").nth(9).inner_text()
+    zall = zrow.locator("td").nth(11).inner_text()
     check("Single-site worker also gets the site breakdown under All sites", "SUPRABHAT Farm 1" in zall, repr(zall))
     acc.get_by_role("button", name=f"Zubair {d1}").click()
     d = acc.get_by_role("dialog"); expect(d).to_be_visible()

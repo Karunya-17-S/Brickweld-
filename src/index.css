@@ -29,6 +29,11 @@
 
 @media print {
   .no-print { display: none !important; }
+  /* wide tables print in full (no scroll boxes cutting off the last columns); see lib/printFit.ts */
+  .print-area .overflow-x-auto, .print-area .overflow-auto { overflow: visible !important; }
+  .print-area table { page-break-inside: auto; }
+  .print-area tr { page-break-inside: avoid; break-inside: avoid; }
+  .print-area thead { display: table-header-group; }
   body { font-size: 12px; }
   .print-area { padding: 0 !important; }
 }

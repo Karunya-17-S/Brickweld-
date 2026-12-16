@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Modal, Field, Input, Textarea, MoneyInput, Select, Spinner } from "../ui";
-import { PartySelect, TeamSelect, ProjectSelect, UnitSelect, EmployeeSelect } from "../pickers";
-import { useAction, insertRow, updateRow, upsertRow, fetchAll, clean, type Row } from "@/lib/data";
+import { PartySelect, TeamSelect, ProjectSelect, UnitSelect, EmployeeSelect, useProjects, projectLabel } from "../pickers";
+import { useAction, useList, insertRow, updateRow, upsertRow, fetchAll, clean, type Row } from "@/lib/data";
 import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/lib/auth";
 import { can } from "@/lib/perms";
@@ -227,15 +227,21 @@ export function AccountForm({ open, onClose, initial }: Base) {
 /** Small masters: expense categories, job types, materials, machines. */
 export function SimpleForm({ open, onClose, initial, table, title }: Base & { table: "expense_categories" | "job_types" | "materials" | "machines"; title: string }) {
   const [f, setF] = useState<Row>({});
-  useEffect(() => { if (open) setF(initial ?? { name: "", unit: "nos", category: "", reg_no: "", ownership: "owned", project_id: "", notes: "", active: true }); }, [open, initial]);
+  useEffect(() => { if (open) setF({ ...(initial ?? { name: "", unit: "nos", category: "", reg_no: "", ownership: "owned", project_id: "", notes: "", active: true }), move_date: todayISO(), move_note: "" }); }, [open, initial]);
+  // an existing machine changing site = a move: recorded in its history with the date and note
+  const moved = table === "machines" && !!initial?.id && (initial.project_id ?? "") !== (f.project_id ?? "");
   const save = useAction(async () => {
     const v: Row = { name: f.name.trim(), active: f.active ?? true };
     if (table === "materials") Object.assign(v, { unit: f.unit, category: f.category || null, hsn: (f.hsn ?? "").trim() || null });
-    if (table === "machines") Object.assign(v, clean({ reg_no: f.reg_no, ownership: f.ownership, project_id: f.project_id, notes: f.notes }));
+    if (table === "machines") Object.assign(v, clean({ reg_no: f.reg_no, ownership: f.ownership, notes: f.notes }), moved ? {} : { project_id: f.project_id || null });
     if (initial?.id) await updateRow(table, initial.id, v); else await insertRow(table, v);
+    if (moved) { const { error } = await supabase.rpc("move_machine", { p_machine: initial!.id, p_project: f.project_id || null, p_date: f.move_date, p_note: f.move_note || null }); if (error) throw error; }
   }, "Saved");
+  const history = useList("machine_movements", { select: "id,project_id,from_date,to_date,note", eq: { machine_id: initial?.id }, order: [{ col: "from_date", asc: false }, { col: "created_at", asc: false }], enabled: open && table === "machines" && !!initial?.id });
+  const projects = useProjects();
+  const pname = (id?: string | null) => { if (!id) return "Yard / not assigned"; const p = (projects.data ?? []).find(x => x.id === id); return p ? projectLabel(p) : "Removed site"; };
   return (
-    <Modal open={open} onClose={onClose} width="max-w-md" title={initial ? `Edit ${initial.name}` : `New ${title}`} footer={<Footer onClose={onClose} busy={save.isPending} disabled={!f.name?.trim()} />}>
+    <Modal open={open} onClose={onClose} width="max-w-md" title={initial ? `Edit ${initial.name}` : `New ${title}`} footer={<Footer onClose={onClose} busy={save.isPending} disabled={!f.name?.trim() || (moved && !f.move_date)} />}>
       <form id="xform" onSubmit={e => { e.preventDefault(); save.mutate(undefined, { onSuccess: onClose }); }} className="space-y-4">
         <Field label="Name" required><Input value={f.name ?? ""} onChange={e => setF({ ...f, name: e.target.value })} /></Field>
         {table === "materials" && <div className="grid grid-cols-2 gap-4"><Field label="Unit"><UnitSelect value={f.unit ?? "nos"} onChange={v => setF({ ...f, unit: v })} /></Field><Field label="Category"><Input value={f.category ?? ""} onChange={e => setF({ ...f, category: e.target.value })} /></Field></div>}
@@ -246,7 +252,21 @@ export function SimpleForm({ open, onClose, initial, table, title }: Base & { ta
             <Field label="Ownership"><Select value={f.ownership} onChange={e => setF({ ...f, ownership: e.target.value })}><option value="owned">Owned</option><option value="hired">Hired</option></Select></Field>
           </div>
           <Field label="Currently at"><ProjectSelect value={f.project_id ?? ""} onChange={v => setF({ ...f, project_id: v })} placeholder="Yard / not assigned" /></Field>
+          {moved && <div className="grid grid-cols-2 gap-4 rounded-md bg-brand-50/60 p-3">
+            <Field label="Moved on" required><Input type="date" max={todayISO()} value={f.move_date ?? ""} onChange={e => setF({ ...f, move_date: e.target.value })} /></Field>
+            <Field label="Move note"><Input value={f.move_note ?? ""} onChange={e => setF({ ...f, move_note: e.target.value })} placeholder="e.g. lorry from Hosur yard" /></Field>
+          </div>}
           <Field label="Notes"><Input value={f.notes ?? ""} onChange={e => setF({ ...f, notes: e.target.value })} /></Field>
+          {initial?.id && <div>
+            <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-ink-500">History</div>
+            {(history.data ?? []).length === 0 ? <div className="text-sm text-ink-500">No moves recorded yet.</div> :
+              <ul className="max-h-48 divide-y divide-slate-100 overflow-y-auto rounded-md border border-slate-200 text-sm" data-testid="machine-history">
+                {(history.data ?? []).map(h => <li key={h.id} className="px-3 py-1.5">
+                  <div className="flex justify-between gap-2"><span className="font-medium">{pname(h.project_id)}</span><span className="whitespace-nowrap text-xs text-ink-500">{fmtDate(h.from_date)} – {h.to_date ? fmtDate(h.to_date) : "now"}</span></div>
+                  {h.note && <div className="text-xs text-ink-500">{h.note}</div>}
+                </li>)}
+              </ul>}
+          </div>}
         </>}
         {initial && <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!!f.active} onChange={e => setF({ ...f, active: e.target.checked })} /> Active</label>}
       </form>

@@ -326,15 +326,20 @@ export function CapitalForm({ open, onClose, kind = "md_investment", initial }: 
 }
 
 // ---------------- Wage payment / advance for one worker ----------------
-export function WagePayForm({ open, onClose, employeeId, kind = "wage_payment", weekStart, suggested }: Base & { employeeId?: string; kind?: "wage_payment" | "labour_advance"; weekStart?: string; suggested?: number }) {
+export function WagePayForm({ open, onClose, employeeId, kind = "wage_payment", weekStart, suggested, projectId }: Base & { employeeId?: string; kind?: "wage_payment" | "labour_advance"; weekStart?: string; suggested?: number; projectId?: string }) {
   const [f, setF] = useState<Row>({});
-  useEffect(() => { if (open) setF({ employee_id: employeeId ?? "", kind, amount: suggested ? String(suggested) : "", account_id: "", date: todayISO(), mode: "cash", reference: "", week_start: weekStart ?? "" }); }, [open, employeeId, kind, weekStart, suggested]);
+  useEffect(() => { if (open) setF({ employee_id: employeeId ?? "", kind, amount: suggested ? String(suggested) : "", account_id: "", date: todayISO(), mode: "cash", reference: "", week_start: weekStart ?? "", project_id: projectId ?? "" }); }, [open, employeeId, kind, weekStart, suggested, projectId]);
+  // the site defaults to where the worker last worked (on or before the payment date)
+  const last = useList("attendance", { select: "id,project_id,work_date", eq: { employee_id: f.employee_id || undefined }, lte: { work_date: f.date || undefined },
+    order: [{ col: "work_date", asc: false }], limit: 1, enabled: open && !!f.employee_id });
+  const lastSite = last.data?.[0]?.project_id as string | undefined;
+  useEffect(() => { if (open && lastSite && !f.project_id) setF(x => ({ ...x, project_id: lastSite })); }, [open, lastSite, f.project_id]);
   const warn = useBalanceWarning(f.account_id, f.amount);
   const save = useAction(() => rpc("pay_wages", {
     p_account: f.account_id, p_date: f.date, p_week_start: f.kind === "wage_payment" && f.week_start ? f.week_start : null, p_mode: f.mode,
-    p_reference: f.reference || null, p_team: null, p_lines: [{ employee_id: f.employee_id, amount: n(f.amount) }], p_kind: f.kind,
+    p_reference: f.reference || null, p_team: null, p_lines: [{ employee_id: f.employee_id, amount: n(f.amount), project_id: f.project_id }], p_kind: f.kind,
   }), f.kind === "wage_payment" ? "Wage paid" : "Advance given");
-  const ok = f.employee_id && f.account_id && n(f.amount) > 0;
+  const ok = f.employee_id && f.account_id && n(f.amount) > 0 && f.project_id;
   return (
     <Modal open={open} onClose={onClose} title={f.kind === "wage_payment" ? "Pay wages" : "Give advance"} width="max-w-lg" footer={<Footer onClose={onClose} busy={save.isPending} disabled={!ok} />}>
       <form id="mform" onSubmit={e => { e.preventDefault(); save.mutate(undefined, { onSuccess: onClose }); }} className="grid grid-cols-2 gap-4">
@@ -344,7 +349,9 @@ export function WagePayForm({ open, onClose, employeeId, kind = "wage_payment", 
             <option value="labour_advance">Advance (deducted from future wages)</option>
           </Select>
         </Field>
-        <Field label="Worker" required className="col-span-2"><EmployeeSelect value={f.employee_id ?? ""} onChange={v => setF({ ...f, employee_id: v })} /></Field>
+        <Field label="Worker" required className="col-span-2"><EmployeeSelect value={f.employee_id ?? ""} onChange={v => setF({ ...f, employee_id: v, project_id: projectId ?? "" })} /></Field>
+        <Field label="Site / project" required className="col-span-2" hint={f.employee_id && !lastSite && !last.isLoading ? "No attendance yet — choose the site" : lastSite && f.project_id === lastSite ? "Where the worker last worked" : undefined}>
+          <ProjectSelect value={f.project_id ?? ""} onChange={v => setF({ ...f, project_id: v })} onlyOpen placeholder="Choose the site" /></Field>
         <Field label="Amount" required hint={suggested ? `Balance due ${inr(suggested)}` : undefined}><MoneyInput value={f.amount ?? ""} onChange={v => setF({ ...f, amount: v })} /></Field>
         <Field label="Date" required><Input type="date" value={f.date ?? ""} onChange={e => setF({ ...f, date: e.target.value })} /></Field>
         <Field label="Paid from" required error={warn} className="col-span-2"><AccountSelect value={f.account_id ?? ""} onChange={v => setF({ ...f, account_id: v })} /></Field>

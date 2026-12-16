@@ -4,7 +4,7 @@ import { Landmark, Wallet, Plus, ArrowLeftRight, Pencil } from "lucide-react";
 import { useList, useAction, rpc, insertRow, type Row } from "@/lib/data";
 import { useAuth } from "@/lib/auth";
 import { inr, n, qty, fmtDate, fmtDateTime, todayISO, monthStart, CATEGORY_LABEL, MODE_LABEL, titleCase } from "@/lib/format";
-import { PageHeader, Tabs, Toolbar, MiniField, Select, Input, Drawer, KV, Section, Badge, StatusBadge, Money, ReasonDialog, Modal, Field, MoneyInput, Spinner, Stat, cx } from "@/components/ui";
+import { PageHeader, Tabs, Toolbar, MiniField, Select, Input, Drawer, KV, Section, Badge, StatusBadge, Money, ReasonDialog, Modal, Field, MoneyInput, Spinner, Stat, Loading, cx } from "@/components/ui";
 import { DataTable, type Col } from "@/components/DataTable";
 import { ProjectSelect, AccountSelect, CategorySelect, useAccounts } from "@/components/pickers";
 import { useForms } from "@/components/FormHost";
@@ -380,7 +380,11 @@ function BillsTab() {
   );
 }
 
-export function BillDrawer({ bill, onClose }: { bill: Row | null; onClose: () => void }) {
+export function BillDrawer({ bill: given, onClose }: { bill: Row | null; onClose: () => void }) {
+  // Callers (goods receipts, contractors, projects) may pass only part of the bill: always read the full row by id.
+  const fullQ = useList("v_bill_balances", { eq: { id: given?.id }, enabled: !!given?.id });
+  const bill: Row | null = given ? { ...given, ...(fullQ.data?.[0] ?? {}) } : null;
+  const loadingFull = !!given?.id && !fullQ.data;
   const { openForm } = useForms();
   const { role } = useAuth();
   const items = useList("bill_items", { eq: { bill_id: bill?.id }, order: [{ col: "sort_order" }], enabled: !!bill });
@@ -412,11 +416,12 @@ export function BillDrawer({ bill, onClose }: { bill: Row | null; onClose: () =>
           </div>
         )}
         <VendorRef bill={bill} />
-        <KV cols={4} items={[["Supplier GSTIN", partyGstin || "—"], ["Due date", fmtDate(bill.due_date)], ["From", bill.grn_no ? `GRN ${bill.grn_no}` : bill.wo_no ? `WO ${bill.wo_no}` : "Manual"], ["Notes", bill.description]]} />
+        {loadingFull ? <Loading /> : <>
+        <KV cols={4} items={[["Supplier GSTIN", partyGstin || "—"], ["Due date", fmtDate(bill.due_date)], ["From", bill.grn_no ? `GRN ${bill.grn_no}` : bill.wo_no ? `WO ${bill.wo_no}` : bill.grn_id ? "Goods receipt" : bill.work_order_id ? "Work order" : "Manual"], ["Notes", bill.description]]} />
         <div className="rounded-lg border border-slate-200">
           <table className="w-full text-sm">
-            <thead><tr><th className="th">Item</th><th className="th">HSN</th><th className="th text-right">Qty</th><th className="th text-right">Rate</th><th className="th text-right">GST</th><th className="th text-right">Amount</th></tr></thead>
-            <tbody>{(items.data ?? []).map(i => <tr key={i.id}><td className="td">{i.description}</td><td className="td text-ink-500">{i.hsn ?? "—"}</td><td className="td text-right">{i.qty} {i.unit}</td><td className="td text-right tabular-nums">{inr(i.rate)}</td><td className="td text-right">{n(i.gst_percent)}%</td><td className="td text-right tabular-nums">{inr(n(i.amount) + n(i.tax))}</td></tr>)}</tbody>
+            <thead><tr><th className="th">Item</th><th className="th">HSN</th><th className="th text-right">Qty</th><th className="th text-right">Rate</th><th className="th text-right">GST</th><th className="th text-right" title="Before GST — the GST is shown below the sub total">Amount (taxable)</th></tr></thead>
+            <tbody>{(items.data ?? []).map(i => <tr key={i.id}><td className="td">{i.description}</td><td className="td text-ink-500">{i.hsn ?? "—"}</td><td className="td text-right">{i.qty} {i.unit}</td><td className="td text-right tabular-nums">{inr(i.rate)}</td><td className="td text-right">{n(i.gst_percent)}%{n(i.tax) > 0 && <div className="text-[11px] text-ink-400">{inr(i.tax)}</div>}</td><td className="td text-right tabular-nums">{inr(i.amount)}</td></tr>)}</tbody>
           </table>
           <div className="ml-auto w-72 space-y-1 p-4 text-sm">
             <div className="flex justify-between"><span className="text-ink-500">Sub total</span><span className="tabular-nums">{inr(bill.subtotal)}</span></div>
@@ -428,6 +433,7 @@ export function BillDrawer({ bill, onClose }: { bill: Row | null; onClose: () =>
             <div className="flex justify-between font-semibold"><span>Balance due</span><span className="tabular-nums">{inr(bill.balance)}</span></div>
           </div>
         </div>
+        </>}
         {(allocs.data ?? []).length > 0 && (
           <Section title="Payments">
             <table className="w-full text-sm"><tbody>{(allocs.data ?? []).map(a => { const t = (pays.data ?? []).find(x => x.id === a.transaction_id); return (
