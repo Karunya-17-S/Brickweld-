@@ -13,7 +13,7 @@ const CSS = `
   *{box-sizing:border-box} body{font-family:"Times New Roman",Times,serif;color:#000;margin:0;padding:24px;font-size:12px;background:#fff}
   .page{max-width:820px;margin:0 auto;border:1px solid #000;position:relative}
   table{width:100%;border-collapse:collapse} td,th{vertical-align:top}
-  .hdr td{padding:10px 12px}.logo img{max-width:170px;max-height:110px}
+  .hdr{table-layout:auto}.hdr td{padding:10px 12px}.logo{width:22%;min-width:70px}.logo img{display:block;max-width:100%;max-height:100px;width:auto;height:auto;object-fit:contain}
   .co b{font-size:17px}.co{line-height:1.45}
   .title{font-size:26px;text-align:right;vertical-align:bottom !important;letter-spacing:.5px;white-space:nowrap}
   .grid{border-top:1px solid #000}.grid td{padding:3px 12px;width:25%}.grid .lbl{color:#000}
@@ -24,6 +24,12 @@ const CSS = `
   .items td{border-right:1px solid #000;border-bottom:1px solid #ccc;padding:6px}
   .items th:last-child,.items td:last-child{border-right:0}
   .r{text-align:right}.c{text-align:center}.desc{color:#333;font-size:11px;margin-top:2px;white-space:pre-wrap}
+  .items td,.items th{overflow-wrap:anywhere;padding-left:4px;padding-right:4px}.items td.r,.items th.r,.items td.nw{overflow-wrap:normal;white-space:nowrap}
+  .items td.num,.items td.r{font-size:11px}.hsn{font-size:10.5px}.unit{font-size:11px;overflow-wrap:normal !important;word-break:normal}
+  @page{size:A4;margin:10mm}
+  .items tr,.foot,.sign{page-break-inside:avoid;break-inside:avoid}
+  @media print{.page{max-width:100%}}
+  @media screen and (max-width:620px){body{padding:8px}.hdr td{padding:8px}.hdr td.title{font-size:15px !important;white-space:normal !important;width:auto !important;overflow-wrap:anywhere}.hdr td.title .small{white-space:normal !important}.co b{font-size:14px}}
   .foot{border-top:1px solid #000}.foot>tbody>tr>td{padding:0}
   .left{width:55%;border-right:1px solid #000;padding:8px 12px !important;line-height:1.5}
   .tot td{padding:4px 12px}.tot .big td{font-weight:bold;border-top:1px solid #000}
@@ -36,18 +42,20 @@ const CSS = `
 
 /** "For COMPANY", the signature image, the line "Authorised Signature", then the signatory's name and designation. */
 function signBlock(c: Row, align: "center" | "right") {
-  return `<div style="border-top:1px solid #000;padding:8px 16px;text-align:${align};display:flex;flex-direction:column;align-items:${align === "center" ? "center" : "flex-end"}">
-    <div class="small">For ${esc((c.company_name ?? "").toUpperCase())}</div>
-    ${c.signature_data ? `<img src="${esc(c.signature_data)}" alt="" style="max-height:60px;max-width:200px;object-fit:contain;margin:6px 0 2px">` : `<div style="height:56px"></div>`}
-    <div style="border-top:1px solid #000;min-width:170px;padding-top:3px;text-align:center">Authorised Signature</div>
-    ${c.signatory_name ? `<div style="text-align:center;min-width:170px"><b>${esc(c.signatory_name)}</b>${c.signatory_title ? `<div class="small">${esc(c.signatory_title)}</div>` : ""}</div>` : ""}
+  return `<div style="border-top:1px solid #000;padding:8px 16px;display:flex;justify-content:${align === "center" ? "center" : "flex-end"}">
+    <div style="display:flex;flex-direction:column;align-items:center;text-align:center;min-width:190px;max-width:260px">
+      <div class="small">For ${esc((c.company_name ?? "").toUpperCase())}</div>
+      ${c.signature_data ? `<img src="${esc(c.signature_data)}" alt="" style="max-height:60px;max-width:200px;object-fit:contain;margin:6px 0 2px">` : `<div style="height:56px"></div>`}
+      <div style="border-top:1px solid #000;align-self:stretch;padding-top:3px">Authorised Signature</div>
+      ${c.signatory_name ? `<div><b>${esc(c.signatory_name)}</b>${c.signatory_title ? `<div class="small">${esc(c.signatory_title)}</div>` : ""}</div>` : ""}
+    </div>
   </div>`;
 }
 
 export interface PrintCtx { doc: Row; items: Row[]; company: Row; customer?: Row | null; preview?: boolean }
 
 function companyBlock(c: Row) {
-  return `<td class="logo" style="width:190px">${c.logo_data ? `<img src="${esc(c.logo_data)}" alt="">` : ""}</td>
+  return `<td class="logo">${c.logo_data ? `<img src="${esc(c.logo_data)}" alt="">` : ""}</td>
     <td class="co"><b>${esc((c.company_name ?? "").toUpperCase())}</b><br>${br(c.address)}${c.gstin ? `<br>GSTIN ${esc(c.gstin)}` : ""}${c.phone ? `<br>${esc(c.phone)}` : ""}${c.email ? `<br>${esc(c.email)}` : ""}${c.website ? `<br>${esc(c.website)}` : ""}</td>`;
 }
 
@@ -58,12 +66,15 @@ export function salesDocHtml({ doc, items, company, customer, preview }: PrintCt
   const anyTax = items.some(i => n(i.gst_percent) > 0);
   const taxCols = !anyTax ? "" : inter ? `<th class="c" colspan="2">IGST</th>` : `<th class="c" colspan="2">CGST</th><th class="c" colspan="2">SGST</th>`;
   const taxSub = !anyTax ? "" : inter ? `<th class="c">%</th><th class="r">Amt</th>` : `<th class="c">%</th><th class="r">Amt</th><th class="c">%</th><th class="r">Amt</th>`;
+  // column widths (A4): the item column takes what is left, so long descriptions wrap instead of pushing columns off the page
+  const taxW = !anyTax ? "" : inter ? `<col style="width:36px"><col style="width:80px">` : `<col style="width:34px"><col style="width:68px"><col style="width:34px"><col style="width:68px">`;
+  const cols = `<colgroup><col style="width:34px"><col><col style="width:54px"><col style="width:50px"><col style="width:48px"><col style="width:76px">${anyDisc ? `<col style="width:40px">` : ""}${taxW}<col style="width:88px"></colgroup>`;
   const rows = items.map((i, k) => {
     const amt = lineAmount(i), tax = lineTax(i), g = n(i.gst_percent);
-    const tcells = !anyTax ? "" : inter ? `<td class="c">${fmtR(g)}%</td><td class="r">${num2(tax)}</td>`
-      : `<td class="c">${fmtR(g / 2)}%</td><td class="r">${num2(r2(tax / 2))}</td><td class="c">${fmtR(g / 2)}%</td><td class="r">${num2(r2(tax - r2(tax / 2)))}</td>`;
+    const tcells = !anyTax ? "" : inter ? `<td class="c nw">${fmtR(g)}%</td><td class="r">${num2(tax)}</td>`
+      : `<td class="c nw">${fmtR(g / 2)}%</td><td class="r">${num2(r2(tax / 2))}</td><td class="c nw">${fmtR(g / 2)}%</td><td class="r">${num2(r2(tax - r2(tax / 2)))}</td>`;
     return `<tr><td class="c">${k + 1}</td><td><b>${esc(i.name)}</b>${i.description ? `<div class="desc">${esc(i.description)}</div>` : ""}</td>
-      <td class="c">${esc(i.hsn ?? "")}</td><td class="r">${qty(i.qty)}${i.unit ? `<div class="small muted">${esc(i.unit)}</div>` : ""}</td><td class="r">${num2(i.rate)}</td>
+      <td class="c hsn">${esc(i.hsn ?? "")}</td><td class="c unit">${esc(i.unit ?? "")}</td><td class="r">${qty(i.qty)}</td><td class="r">${num2(i.rate)}</td>
       ${anyDisc ? `<td class="r">${n(i.discount_percent) ? fmtR(n(i.discount_percent)) + "%" : ""}</td>` : ""}${tcells}<td class="r">${num2(amt)}</td></tr>`;
   }).join("");
   const taxes = taxByRate(items, doc.gst_type).map(x => `<tr><td class="r">${esc(x.label)}</td><td class="r">${num2(x.amount)}</td></tr>`).join("");
@@ -92,8 +103,8 @@ export function salesDocHtml({ doc, items, company, customer, preview }: PrintCt
       <tr class="addr"><td class="half"><span class="nm">${esc(custName)}</span><br>${br(doc.billing_address)}${doc.customer_gstin ? `<br>GSTIN ${esc(doc.customer_gstin)}` : ""}</td>
       <td class="half">${br(doc.shipping_address)}</td></tr></table>
     ${doc.subject ? `<div style="border-top:1px solid #000;padding:6px 12px"><b>Subject :</b> ${esc(doc.subject)}</div>` : ""}
-    <table class="items"><thead><tr><th rowspan="2" class="c" style="width:28px">#</th><th rowspan="2" style="text-align:left">Item &amp; Description</th><th rowspan="2" class="c">HSN/SAC</th>
-      <th rowspan="2" class="r">Qty</th><th rowspan="2" class="r">Rate</th>${anyDisc ? `<th rowspan="2" class="r">Disc.</th>` : ""}${taxCols}<th rowspan="2" class="r">Amount</th></tr>
+    <table class="items" style="table-layout:fixed">${cols}<thead><tr><th rowspan="2" class="c">S.No</th><th rowspan="2" style="text-align:left">Item &amp; Description</th><th rowspan="2" class="c">HSN/<br>SAC</th>
+      <th rowspan="2" class="c">Unit</th><th rowspan="2" class="r">Qty</th><th rowspan="2" class="r">Rate</th>${anyDisc ? `<th rowspan="2" class="r">Disc.</th>` : ""}${taxCols}<th rowspan="2" class="r">Amount</th></tr>
       ${anyTax ? `<tr>${taxSub}</tr>` : ""}</thead><tbody>${rows}</tbody></table>
     <table class="foot"><tr><td class="left">
         <div>Total In Words</div><div><b><i>${esc(amountInWords(doc.total))}</i></b></div>
@@ -147,7 +158,7 @@ export function statementHtml({ company, customer, from, to, opening, lines }: {
   const inv = lines.reduce((s, l) => s + n(l.debit), 0), rec = lines.reduce((s, l) => s + n(l.credit), 0);
   return `<!doctype html><html><head><meta charset="utf-8"><title>Statement ${esc(customer.name)}</title><style>${CSS}</style></head><body>
   <div class="page">
-    <table class="hdr"><tr>${companyBlock(company)}<td class="title" style="font-size:20px">STATEMENT OF ACCOUNTS<div class="small" style="font-size:12px">${fmtDate(from)} To ${fmtDate(to)}</div></td></tr></table>
+    <table class="hdr"><tr>${companyBlock(company)}<td class="title" style="font-size:19px;white-space:normal;width:32%;line-height:1.2">STATEMENT OF ACCOUNTS<div class="small" style="font-size:12px">${fmtDate(from)} To ${fmtDate(to)}</div></td></tr></table>
     <table class="grid"><tr><td class="half" style="padding:10px 12px"><div class="muted">To</div><div style="color:#1f5fbf;font-weight:bold">${esc(customer.name)}</div>${br(customer.address)}${customer.gstin ? `<br>GSTIN ${esc(customer.gstin)}` : ""}</td>
       <td class="half" style="padding:0"><div class="band">Account Summary</div><table class="tot">
         <tr><td>Opening Balance</td><td class="r">₹${num2(opening)}</td></tr><tr><td>Invoiced Amount</td><td class="r">₹${num2(inv)}</td></tr>
