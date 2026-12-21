@@ -7,7 +7,7 @@ import { can } from "@/lib/perms";
 import { addDays, dayName, dayNum, fmtDate, inr, n, qty, todayISO, weekStartOf, monthStart, monthEnd, parseISO, toISO } from "@/lib/format";
 import { dayValue, timeWarning } from "@/lib/dayValue";
 import { PageHeader, Tabs, Toolbar, MiniField, Select, Input, Modal, Field, Spinner, Loading, Empty, Badge, cx, MoneyInput, ReasonDialog } from "@/components/ui";
-import { ProjectSelect, projectLabel, TeamSelect, useProjects, useEmployees, useTeams, AccountSelect, ModeSelect } from "@/components/pickers";
+import { ProjectSelect, projectLabel, TeamSelect, useProjects, useEmployees, useTeams, AccountSelect, ModeSelect, CategorySelect, useCategories } from "@/components/pickers";
 import { useForms } from "@/components/FormHost";
 import { toast } from "@/components/toast";
 import { compareWorkers, loadWorkerSort, saveWorkerSort, type WorkerSort } from "@/lib/sort";
@@ -183,7 +183,7 @@ function WeekSheet({ week, projectId, teamId, rules, sort, setSort }: { week: st
                           const list2 = entriesOf(w.id, d);
                           const day = map.get(w.id + d);
                           const atHere = list2.some(e => e.project_id === projectId);
-                          const tip = list2.length ? list2.map(e => `${valueText(e)} — ${site.full(e.project_id)}${e.in_time ? ` (${e.in_time}${e.out_time ? "–" + e.out_time : ""})` : ""}${e.notes ? " · " + e.notes : ""}`).join("\n") : "Click to mark";
+                          const tip = list2.length ? list2.map(e => `${valueText(e)}${!e.is_leave && n(e.day_value) > 0 ? ` — ${site.full(e.project_id)}` : ""}${e.in_time ? ` (${e.in_time}${e.out_time ? "–" + e.out_time : ""})` : ""}${e.notes ? " · " + e.notes : ""}`).join("\n") : "Click to mark";
                           return (
                             <td key={d} className="td p-1 text-center align-top">
                               <button onClick={() => setCell({ emp: w, date: d })} title={tip} aria-label={`${w.name} ${d}`}
@@ -195,7 +195,8 @@ function WeekSheet({ week, projectId, teamId, rules, sort, setSort }: { week: st
                                     : list2.length > 1 || n(day.day_value) > 1 ? "border-violet-200 bg-violet-50 text-violet-700" : "border-emerald-200 bg-emerald-50 text-emerald-700")}>
                                 {!day ? "+" : <>
                                   <div className="text-[15px] leading-tight">{markOf(day)}</div>
-                                  {list2.map(e => (
+                                  {/* absent / leave is not work at a site, so no site name under it */}
+                                  {list2.filter(e => !e.is_leave && n(e.day_value) > 0).map(e => (
                                     <div key={e.id} className={cx("truncate text-[10px] font-normal leading-tight", e.project_id === projectId ? "font-medium" : "opacity-80")}>
                                       {list2.length > 1 && <>{markOf(e)} </>}{site.name(e.project_id)}
                                     </div>
@@ -543,8 +544,15 @@ function WageSheet({ week, projectId, teamId, sort }: { week: string; projectId:
 function TeamPayDialog({ open, onClose, rows, week, teamId, projectId = "" }: { open: boolean; onClose: () => void; rows: Row[]; week: string; teamId: string; projectId?: string }) {
   const [amt, setAmt] = useState<Record<string, string>>({});
   const [site, setSite] = useState<Record<string, string>>({});
+  const [rec, setRec] = useState<Record<string, string>>({});
   const [f, setF] = useState<Row>({});
   const projects = useProjects();
+  // advance still to recover per worker (tracked separately from the net balance)
+  const balQ = useList("v_labour_balances", { select: "employee_id,advance_outstanding", order: [{ col: "employee_id" }], enabled: open });
+  const outOf = useMemo(() => new Map<string, number>((balQ.data ?? []).map(b => [b.employee_id, Math.max(0, n(b.advance_outstanding))])), [balQ.data]);
+  const r2 = (v: number) => Math.round(v * 100) / 100;
+  const gross = (r: Row) => n(r.balance) + (outOf.get(r.employee_id) ?? 0);   // wages owed before taking the advance back
+  const payRows = rows.filter(r => gross(r) > 0.009);
   // each worker's site defaults to the filter, else where they worked most this week
   const mainSite = (r: Row) => {
     if (projectId) return projectId;
@@ -553,21 +561,26 @@ function TeamPayDialog({ open, onClose, rows, week, teamId, projectId = "" }: { 
     return (projects.data ?? []).find(p => p.code === top)?.id ?? "";
   };
   useEffect(() => {
-    if (!open) return;
-    const due = rows.filter(r => n(r.balance) > 0);
-    setAmt(Object.fromEntries(due.map(r => [r.employee_id, String(Math.round(n(r.balance) * 100) / 100)])));
-    setSite(Object.fromEntries(due.map(r => [r.employee_id, mainSite(r)])));
+    if (!open || !balQ.data) return;
+    // default: recover the whole advance (as far as wages allow) and pay the rest — same cash as before
+    const rc = Object.fromEntries(payRows.map(r => [r.employee_id, r2(Math.min(outOf.get(r.employee_id) ?? 0, gross(r)))]));
+    setRec(Object.fromEntries(Object.entries(rc).map(([k, v]) => [k, v ? String(v) : ""])));
+    setAmt(Object.fromEntries(payRows.map(r => [r.employee_id, String(r2(Math.max(0, gross(r) - rc[r.employee_id])))])));
+    setSite(Object.fromEntries(payRows.map(r => [r.employee_id, mainSite(r)])));
     setF({ account_id: "", date: todayISO(), mode: "cash", reference: "" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, rows, projects.data]);
-  const paying = Object.entries(amt).filter(([, v]) => n(v) > 0);
-  const missingSite = paying.some(([id]) => !site[id]);
-  const total = Object.values(amt).reduce((s, v) => s + n(v), 0);
-  const save = useAction(() => rpc("pay_wages", { p_account: f.account_id, p_date: f.date, p_week_start: week, p_mode: f.mode, p_reference: f.reference || null, p_team: teamId || null,
-    p_lines: paying.map(([employee_id, v]) => ({ employee_id, amount: n(v), project_id: site[employee_id] })) }), `Wages paid: ${inr(total)}`);
+  }, [open, rows, projects.data, balQ.data]);
+  const paying = payRows.map(r => r.employee_id).filter(id => n(amt[id]) > 0 || n(rec[id]) > 0);
+  const missingSite = paying.some(id => !site[id]);
+  const overRec = payRows.some(r => n(rec[r.employee_id]) > (outOf.get(r.employee_id) ?? 0) + 0.001);
+  const total = paying.reduce((s, id) => s + n(amt[id]), 0);
+  const totalRec = paying.reduce((s, id) => s + n(rec[id]), 0);
+  const setRecFor = (r: Row, v: string) => { setRec({ ...rec, [r.employee_id]: v }); setAmt({ ...amt, [r.employee_id]: String(r2(Math.max(0, gross(r) - n(v)))) }); };
+  const save = useAction(() => rpc("pay_wages", { p_account: f.account_id || null, p_date: f.date, p_week_start: week, p_mode: f.mode, p_reference: f.reference || null, p_team: teamId || null,
+    p_lines: paying.map(employee_id => ({ employee_id, amount: n(amt[employee_id]), recover: n(rec[employee_id]), project_id: site[employee_id] })) }), `Wages paid: ${inr(total)}`);
   return (
     <Modal open={open} onClose={onClose} width="max-w-3xl" title={`Pay wages · week of ${fmtDate(week)}`}
-      footer={<><button className="btn-secondary" onClick={onClose}>Cancel</button><button className="btn-primary" disabled={!f.account_id || total <= 0 || missingSite || save.isPending} title={missingSite ? "Choose the site for every worker being paid" : undefined} onClick={() => save.mutate(undefined, { onSuccess: onClose })}>{save.isPending && <Spinner className="text-white" />}Pay {inr(total)}</button></>}>
+      footer={<><button className="btn-secondary" onClick={onClose}>Cancel</button><button className="btn-primary" disabled={(total > 0 && !f.account_id) || (total <= 0 && totalRec <= 0) || missingSite || overRec || save.isPending} title={missingSite ? "Choose the site for every worker being paid" : overRec ? "Recovery is more than the advance outstanding" : undefined} onClick={() => save.mutate(undefined, { onSuccess: onClose })}>{save.isPending && <Spinner className="text-white" />}Pay {inr(total)}</button></>}>
       <div className="space-y-4">
         <div className="grid grid-cols-3 gap-3">
           <Field label="Paid from" required className="col-span-3"><AccountSelect value={f.account_id ?? ""} onChange={v => setF({ ...f, account_id: v })} /></Field>
@@ -576,14 +589,17 @@ function TeamPayDialog({ open, onClose, rows, week, teamId, projectId = "" }: { 
           <Field label="Reference"><Input value={f.reference ?? ""} onChange={e => setF({ ...f, reference: e.target.value })} /></Field>
         </div>
         <div className="max-h-72 overflow-y-auto rounded-lg border border-slate-200">
-          <table className="w-full text-sm"><thead><tr className="bg-slate-50"><th className="th">Worker</th><th className="th">Site</th><th className="th text-right">Due</th><th className="th w-36">Pay now</th></tr></thead>
-            <tbody>{rows.filter(r => n(r.balance) > 0).map(r => (
+          <table className="w-full text-sm"><thead><tr className="bg-slate-50"><th className="th">Worker</th><th className="th">Site</th><th className="th text-right" title="Wages owed before taking the advance back">Wages owed</th><th className="th text-right">Advance</th><th className="th w-32" title="Set against the advance in this payment">Recover</th><th className="th w-32">Pay now</th></tr></thead>
+            <tbody>{payRows.map(r => (
               <tr key={r.employee_id} className="border-t border-slate-100"><td className="px-4 py-1.5">{r.name}</td>
                 <td className="px-2 py-1"><ProjectSelect value={site[r.employee_id] ?? ""} onChange={v => setSite({ ...site, [r.employee_id]: v })} onlyOpen placeholder="Choose site" className={cx(!site[r.employee_id] && n(amt[r.employee_id]) > 0 && "border-red-400")} /></td>
-                <td className="px-4 py-1.5 text-right tabular-nums">{inr(r.balance)}</td>
+                <td className="px-3 py-1.5 text-right tabular-nums">{inr(gross(r))}</td>
+                <td className={cx("px-3 py-1.5 text-right tabular-nums", (outOf.get(r.employee_id) ?? 0) > 0 ? "text-amber-700" : "text-ink-300")}>{inr(outOf.get(r.employee_id) ?? 0)}</td>
+                <td className="px-2 py-1">{(outOf.get(r.employee_id) ?? 0) > 0 ? <MoneyInput value={rec[r.employee_id] ?? ""} onChange={v => setRecFor(r, v)} /> : null}</td>
                 <td className="px-2 py-1"><MoneyInput value={amt[r.employee_id] ?? ""} onChange={v => setAmt({ ...amt, [r.employee_id]: v })} /></td></tr>))}
             </tbody></table>
         </div>
+        {totalRec > 0 && <div className="text-xs text-ink-500">Advance recovered in this payment: <b>{inr(totalRec)}</b>. Lower a worker's "Recover" to take it back over several weeks — his pay goes up by the same amount.</div>}
       </div>
     </Modal>
   );
@@ -592,6 +608,8 @@ function TeamPayDialog({ open, onClose, rows, week, teamId, projectId = "" }: { 
 function AdjustmentDialog({ row, week, projectId, onClose }: { row: Row | null; week: string; projectId: string; onClose: () => void }) {
   const [f, setF] = useState<Row>({});
   const projects = useProjects();
+  const cats = useCategories();
+  const transportCat = (cats.data ?? []).find(c => String(c.name).toLowerCase() === "transport allowance")?.id ?? "";
   // default site = the filter, else the site the worker worked at most this week
   const mainSite = (r: Row) => {
     if (projectId) return projectId;
@@ -599,20 +617,27 @@ function AdjustmentDialog({ row, week, projectId, onClose }: { row: Row | null; 
     const top = codes.sort((a, b) => codes.filter(x => x === b).length - codes.filter(x => x === a).length)[0];
     return (projects.data ?? []).find(p => p.code === top)?.id ?? "";
   };
-  useEffect(() => { if (row) setF({ kind: "allowance", label: "Transport Allowance", amount: "", project_id: mainSite(row), adj_date: addDays(week, 6) > todayISO() ? todayISO() : addDays(week, 6), notes: "" }); },
+  useEffect(() => { if (row) setF({ kind: "allowance", label: "Transport Allowance", amount: "", project_id: mainSite(row), expense_category_id: transportCat, adj_date: addDays(week, 6) > todayISO() ? todayISO() : addDays(week, 6), notes: "" }); },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [row, week, projects.data]);
+    [row, week, projects.data, transportCat]);
   const list = useList("wage_adjustments", { eq: { employee_id: row?.employee_id }, gte: { adj_date: week }, lte: { adj_date: addDays(week, 6) }, enabled: !!row });
-  const save = useAction(() => insertRow("wage_adjustments", { employee_id: row!.employee_id, project_id: f.project_id || null, adj_date: f.adj_date, kind: f.kind, label: f.label, amount: n(f.amount), notes: f.notes || null }), "Saved");
+  const isAllow = f.kind === "allowance";
+  const save = useAction(() => insertRow("wage_adjustments", { employee_id: row!.employee_id, project_id: f.project_id || null, adj_date: f.adj_date, kind: f.kind, label: f.label, amount: n(f.amount), notes: f.notes || null,
+    expense_category_id: isAllow ? (f.expense_category_id || null) : null }), "Saved");
   const del = useAction((id: string) => rpc("soft_delete", { p_table: "wage_adjustments", p_id: id, p_reason: "Removed from wage sheet" }), "Removed");
   if (!row) return null;
+  const proj = (projects.data ?? []).find(p => p.id === f.project_id);
+  const pname = (id: string) => { const p = (projects.data ?? []).find(x => x.id === id); return p ? projectLabel(p) : ""; };
+  const cname = (id: string) => (cats.data ?? []).find(c => c.id === id)?.name ?? "";
   return (
     <Modal open={!!row} onClose={onClose} width="max-w-md" title={`Transport allowance / deduction · ${row.name}`}
-      footer={<><button className="btn-secondary" onClick={onClose}>Close</button><button className="btn-primary" disabled={n(f.amount) <= 0 || save.isPending} onClick={() => save.mutate(undefined, { onSuccess: () => setF({ ...f, amount: "" }) })}><Plus className="h-4 w-4" /> Add</button></>}>
+      footer={<><button className="btn-secondary" onClick={onClose}>Close</button><button className="btn-primary" disabled={n(f.amount) <= 0 || !f.project_id || (isAllow && !f.expense_category_id) || save.isPending} onClick={() => save.mutate(undefined, { onSuccess: () => setF({ ...f, amount: "" }) })}><Plus className="h-4 w-4" /> Add</button></>}>
       <div className="space-y-3">
         {(list.data ?? []).map(a => (
           <div key={a.id} className="flex items-center justify-between rounded-md bg-slate-50 px-3 py-2 text-sm">
-            <span>{fmtDate(a.adj_date)} · {a.label} <Badge tone={a.kind === "allowance" ? "green" : "red"}>{a.kind}</Badge>{a.project_id && <span className="ml-1 text-xs text-ink-500">{(projects.data ?? []).find(p => p.id === a.project_id)?.code}</span>}</span>
+            <span>{fmtDate(a.adj_date)} · {a.label} <Badge tone={a.kind === "allowance" ? "green" : "red"}>{a.kind}</Badge>
+              {a.project_id && <span className="ml-1 text-xs text-ink-500">{pname(a.project_id)}</span>}
+              {a.expense_category_id && <span className="ml-1 text-xs text-ink-400">· {cname(a.expense_category_id)}</span>}</span>
             <span className="flex items-center gap-3 tabular-nums">{inr(a.amount)}<button className="text-xs text-red-600 hover:underline" onClick={() => del.mutate(a.id)}>remove</button></span>
           </div>
         ))}
@@ -621,7 +646,11 @@ function AdjustmentDialog({ row, week, projectId, onClose }: { row: Row | null; 
           <Field label="For"><Input value={f.label ?? ""} onChange={e => setF({ ...f, label: e.target.value })} list="adj-labels" /><datalist id="adj-labels"><option value="Transport Allowance" /><option value="Food" /><option value="Room rent" /><option value="Fine" /><option value="Tools damage" /></datalist></Field>
           <Field label="Amount"><MoneyInput value={f.amount ?? ""} onChange={v => setF({ ...f, amount: v })} /></Field>
           <Field label="Date"><Input type="date" value={f.adj_date ?? ""} min={week} max={addDays(week, 6)} onChange={e => setF({ ...f, adj_date: e.target.value })} /></Field>
-          <Field label="Project / site" className="col-span-2" hint="The cost goes to this site in the P&L."><ProjectSelect value={f.project_id ?? ""} onChange={v => setF({ ...f, project_id: v })} /></Field>
+          <Field label="Project / site" required className="col-span-2"
+            hint={proj?.kind === "office" ? "Head office: this goes to Head office & overhead in the P&L, not to a site. Choose the site if the travel was for a site." : "The cost goes to this site's Transport & allowances column in the P&L."}>
+            <ProjectSelect value={f.project_id ?? ""} onChange={v => setF({ ...f, project_id: v })} placeholder="Choose the site" /></Field>
+          {isAllow && <Field label="Expense category" required className="col-span-2" hint="Shown under this category in Expenses by category.">
+            <CategorySelect value={f.expense_category_id ?? ""} onChange={v => setF({ ...f, expense_category_id: v })} /></Field>}
         </div>
       </div>
     </Modal>

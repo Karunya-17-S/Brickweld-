@@ -124,7 +124,7 @@ with sync_playwright() as p:
     html = pw.content()
     check("Print opens the TAX INVOICE with bank details", "TAX INVOICE" in html and "IDIB000H012" in html)
     check("Item table has S.No and its own Unit column before Qty", ">S.No</th>" in html and re.search(r">Unit</th>\s*<th[^>]*>Qty</th>", html) is not None)
-    check("Description prints under the item name", "<b>Inner Painting</b>" in html and "Interior emulsion" in html)
+    check("Description prints under the item name", "<td>Inner Painting<div class=\"desc\">Interior emulsion" in html and "<b>Inner Painting" not in html)
     check("Signature image, Authorised Signature and signatory name printed", "data:image/png;base64,SIGN" in html and "Authorised Signature" in html and "R. Karthik" in html and "Managing Director" in html)
     pw.close()
 

@@ -7,13 +7,13 @@ import { can } from "@/lib/perms";
 import { inr, n, qty, fmtDate, todayISO, monthStart, monthEnd, addDays, parseISO, toISO, CATEGORY_LABEL, MODE_LABEL } from "@/lib/format";
 import { downloadCsv } from "@/lib/csv";
 import { Select, Input, MiniField, Loading, Empty, cx } from "@/components/ui";
-import { ProjectSelect, PartySelect, AccountSelect, CategorySelect, useProjects, useAccounts, useEmployees, useTeams } from "@/components/pickers";
+import { ProjectSelect, PartySelect, AccountSelect, CategorySelect, useProjects, useAccounts, useEmployees, useTeams, useCategories, projectLabel } from "@/components/pickers";
 import { gstSplit } from "@/components/gst";
 import { groupWageBatches } from "@/lib/batches";
 import { useBrand } from "@/components/Layout";
 import { stateLabel, STATUS_LABEL, statementLines, r2 } from "@/lib/sales";
 
-type Key = "sales_customer" | "sales_item" | "sales_register" | "payments_rcvd" | "cust_balances" | "ar_ageing" | "cust_statement" | "gst" | "pnl" | "daybook" | "account" | "payables" | "receivables" | "wages" | "purchases" | "contractor" | "party" | "expenses" | "attendance" | "materials";
+type Key = "sales_customer" | "sales_item" | "sales_register" | "payments_rcvd" | "cust_balances" | "ar_ageing" | "cust_statement" | "gst" | "pnl" | "daybook" | "account" | "payables" | "receivables" | "wages" | "purchases" | "contractor" | "party" | "expenses" | "attendance" | "materials" | "advances";
 interface Def { key: Key; label: string; icon: ReactNode; fin: boolean; group: string }
 const REPORTS: Def[] = [
   { key: "pnl", label: "Profit & loss by project", icon: <BarChart3 className="h-4 w-4" />, fin: true, group: "Business" },
@@ -34,6 +34,7 @@ const REPORTS: Def[] = [
   { key: "purchases", label: "Purchase register", icon: <ShoppingCart className="h-4 w-4" />, fin: true, group: "Suppliers & contractors" },
   { key: "contractor", label: "Contractor work orders", icon: <HardHat className="h-4 w-4" />, fin: true, group: "Suppliers & contractors" },
   { key: "wages", label: "Wage register", icon: <Users className="h-4 w-4" />, fin: true, group: "Labour" },
+  { key: "advances", label: "Wage advances", icon: <Wallet className="h-4 w-4" />, fin: true, group: "Labour" },
   { key: "attendance", label: "Attendance summary", icon: <CalendarDays className="h-4 w-4" />, fin: false, group: "Labour" },
   { key: "materials", label: "Materials received", icon: <Package className="h-4 w-4" />, fin: false, group: "Site" },
 ];
@@ -69,7 +70,7 @@ export function ReportsPage() {
   const [basis, setBasis] = useState<"invoiced" | "received">("invoiced"); // P&L income basis
   const [gstMode, setGstMode] = useState<"excl" | "incl">("excl");         // P&L with / without GST
   const [csv, setCsv] = useState<{ headers: string[]; rows: (string | number | null)[][] } | null>(null);
-  const needsRange = !["receivables", "payables", "contractor", "cust_balances", "ar_ageing"].includes(key);
+  const needsRange = !["receivables", "payables", "contractor", "cust_balances", "ar_ageing", "advances"].includes(key);
   const groups = [...new Set(list.map(r => r.group))];
   const props = { from, to, project, party, account, team, category, ttype, accType, detail, customer, basis, gstMode, setCsv };
   return (
@@ -108,7 +109,8 @@ export function ReportsPage() {
             <MiniField label="Project"><ProjectSelect className="w-56 py-1.5" value={project} onChange={setProject} placeholder="All projects" /></MiniField>}
           {key === "party" && <MiniField label="Supplier / contractor"><PartyPick value={party} onChange={setParty} /></MiniField>}
           {key === "account" && <MiniField label="Account"><AccountSelect className="w-60 py-1.5" value={account} onChange={setAccount} placeholder="Choose account" showBalance={false} /></MiniField>}
-          {["wages", "attendance"].includes(key) && <MiniField label="Team"><TeamPick value={team} onChange={setTeam} /></MiniField>}
+          {key === "advances" && <MiniField label="Show"><Select className="w-44 py-1.5" value={detail ? "d" : "s"} onChange={e => setDetail(e.target.value === "d")}><option value="s">By worker</option><option value="d">Every advance</option></Select></MiniField>}
+          {["wages", "attendance", "advances"].includes(key) && <MiniField label="Team"><TeamPick value={team} onChange={setTeam} /></MiniField>}
           {["daybook", "expenses"].includes(key) && <>
             <MiniField label="Account type"><Select className="w-36 py-1.5" value={accType} onChange={e => { setAccType(e.target.value); setAccount(""); }}><option value="">Bank & petty</option><option value="bank">Bank only</option><option value="petty_cash">Petty cash only</option></Select></MiniField>
             <MiniField label="Account"><AccountSelect className="w-56 py-1.5" value={account} onChange={setAccount} placeholder="All accounts" showBalance={false} /></MiniField>
@@ -148,6 +150,7 @@ export function ReportsPage() {
               {key === "contractor" && <ContractorWO {...props} />}
               {key === "wages" && <WageRegister {...props} />}
               {key === "attendance" && <AttendanceSummary {...props} />}
+              {key === "advances" && <AdvancesR {...props} />}
               {key === "materials" && <MaterialsR {...props} />}
             </div>
           </div>
@@ -213,10 +216,10 @@ function PnL({ from, to, basis, gstMode: gm, setCsv }: P) {
   const bills = useList("v_bill_balances", { select: "id,bill_type,project_id,subtotal,tax_amount,total,retention,other_deductions,is_void,bill_date,balance", gte: { bill_date: from }, lte: { bill_date: to } });
   const wages = useList("v_wage_lines", { select: "id,project_id,wage,day_value,work_date", gte: { work_date: from }, lte: { work_date: to } });
   const adj = useList("wage_adjustments", { select: "id,project_id,kind,amount,adj_date", gte: { adj_date: from }, lte: { adj_date: to } });
-  // all advances to date (per worker and site) → given / recovered / still to recover; balances are to date too
-  const adv = useList("v_transactions", { select: "id,amount,is_void,txn_date,employee_id,project_id", eq: { category: "labour_advance" }, order: [{ col: "txn_date" }] });
-  const lab = useList("v_labour_balances", { select: "employee_id,balance", order: [{ col: "employee_id" }] });
-  const loading = [tx, bills, wages, adj, projects, adv, lab, sales, rcpts, expTax].some(q => q.isLoading && q.fetchStatus !== "idle");
+  // advances are tracked on their own: each advance with what is recovered from wages and what is still outstanding
+  const adv = useList("v_advances", { select: "advance_id,advance_source,employee_id,project_id,adv_date,amount,recovered,outstanding", order: [{ col: "adv_date" }] });
+  const setoffs = useList("v_advance_setoffs", { select: "id,project_id,setoff_date,amount", gte: { setoff_date: from }, lte: { setoff_date: to }, order: [{ col: "setoff_date" }] });
+  const loading = [tx, bills, wages, adj, projects, adv, setoffs, sales, rcpts, expTax].some(q => q.isLoading && q.fetchStatus !== "idle");
   const rows = useMemo(() => {
     const taxOf = new Map<string, number>();
     for (const i of expTax.data ?? []) taxOf.set(i.transaction_id, (taxOf.get(i.transaction_id) ?? 0) + n(i.tax));
@@ -240,28 +243,23 @@ function PnL({ from, to, basis, gstMode: gm, setCsv }: P) {
   const office = rows.filter(r => r.kind === "office");
   const sum = (list: Row[], k: string) => list.reduce((s, r) => s + n(r[k]), 0);
   const siteProfit = sum(sites, "profit"), officeCost = sum(office, "cost") - sum(office, "income");
-  const advAll = (adv.data ?? []).filter(t => !t.is_void);
-  const inPeriod = (t: Row) => t.txn_date >= from && t.txn_date <= to;
-  const advGivenPeriod = advAll.filter(inPeriod).reduce((t, x) => t + n(x.amount), 0);
+  const advAll = adv.data ?? [];
+  const inPeriod = (d: string) => d >= from && d <= to;
   const advGiven = advAll.reduce((t, x) => t + n(x.amount), 0);
-  // a worker's minus balance counts as advance only up to the advances they took (more than that is overpaid wages)
-  const advByEmp = new Map<string, number>(); for (const t of advAll) advByEmp.set(t.employee_id, (advByEmp.get(t.employee_id) ?? 0) + n(t.amount));
-  const outstandingBy = new Map<string, number>((lab.data ?? []).map(x => [x.employee_id, Math.min(Math.max(0, -n(x.balance)), advByEmp.get(x.employee_id) ?? 0)]));
-  const advOutstanding = [...outstandingBy.values()].reduce((a, b) => a + b, 0);
-  const advRecovered = Math.max(0, advGiven - advOutstanding);
-  // what is still to recover, by site: each worker's latest advances are taken as the ones not yet recovered
-  const advBySite = new Map<string, { given: number; open: number }>();
-  for (const t of advAll) { const k = t.project_id ?? "none"; const c = advBySite.get(k) ?? { given: 0, open: 0 }; if (inPeriod(t)) c.given += n(t.amount); advBySite.set(k, c); }
-  for (const [emp, owe] of outstandingBy) {
-    let left = owe;
-    for (const t of [...advAll].filter(x => x.employee_id === emp).reverse()) {
-      if (left <= 0) break;
-      const take = Math.min(left, n(t.amount)); left -= take;
-      const k = t.project_id ?? "none"; const c = advBySite.get(k) ?? { given: 0, open: 0 }; c.open += take; advBySite.set(k, c);
-    }
-  }
-  const pname = (id: string) => { const p = (projects.data ?? []).find(x => x.id === id); return p ? p.name : "No site recorded"; };
-  const advMemo = [...advBySite.entries()].filter(([, c]) => c.given > 0.009 || c.open > 0.009).sort((a, b) => b[1].open - a[1].open);
+  const advRecovered = advAll.reduce((t, x) => t + n(x.recovered), 0);
+  const advOutstanding = advAll.reduce((t, x) => t + n(x.outstanding), 0);
+  const advGivenPeriod = advAll.filter(x => x.advance_source === "txn" && inPeriod(x.adv_date)).reduce((t, x) => t + n(x.amount), 0);
+  const advRecPeriod = (setoffs.data ?? []).reduce((t, x) => t + n(x.amount), 0);
+  // by site: given and recovered in the period, still to recover to date
+  const advBySite = new Map<string, { given: number; rec: number; open: number }>();
+  const slot = (k: string) => { const c = advBySite.get(k) ?? { given: 0, rec: 0, open: 0 }; advBySite.set(k, c); return c; };
+  for (const x of advAll) { const c = slot(x.project_id ?? (x.advance_source === "opening" ? "opening" : "none")); if (x.advance_source === "txn" && inPeriod(x.adv_date)) c.given += n(x.amount); c.open += n(x.outstanding); }
+  for (const x of setoffs.data ?? []) slot(x.project_id ?? "opening").rec += n(x.amount);
+  const pname = (id: string) => id === "opening" ? "Opening advances (before the app)" : id === "none" ? "No site recorded (older entries)" : (projects.data ?? []).find(x => x.id === id)?.name ?? "Removed site";
+  const advMemo = [...advBySite.entries()].filter(([, c]) => c.given > 0.009 || c.rec > 0.009 || c.open > 0.009).sort((a, b) => b[1].open - a[1].open);
+  // head office & overhead, part by part
+  const hoParts: [string, number][] = [["Labour (wages)", sum(office, "wages")], ["Transport & allowances", sum(office, "allow")], ["Other expenses", sum(office, "expense")],
+    ["Material", sum(office, "material")], ["Contractors", sum(office, "contractor")], [basis === "invoiced" ? "Less: income (sales / other income not linked to a site)" : "Less: money received not linked to a site", -sum(office, "income")]];
   const noSiteSales = basis === "invoiced" ? (sales.data ?? []).filter(d => !d.is_void && d.status !== "draft" && !d.project_id) : [];
   const noSiteAmt = noSiteSales.reduce((t, d) => t + (gstMode === "excl" ? n(d.subtotal) + n(d.adjustment) : n(d.total)), 0);
   return (
@@ -287,16 +285,16 @@ function PnL({ from, to, basis, gstMode: gm, setCsv }: P) {
         <div className="flex justify-between"><span>Given</span><span className="tabular-nums">{inr(advGiven)}</span></div>
         <div className="flex justify-between"><span>Recovered against wages</span><span className="tabular-nums">− {inr(advRecovered)}</span></div>
         <div className="flex justify-between border-t border-amber-200 pt-1 font-semibold"><span>Still to recover</span><span className="tabular-nums">{inr(advOutstanding)}</span></div>
-        <div className="mt-1 text-xs text-ink-500">Given in this period: {inr(advGivenPeriod)}</div>
-        <div className="mt-2 text-xs text-ink-600">An advance is cash paid out early and cut from the worker's next wages. The wages are already counted in Labour, so advances are <b>not added to cost</b> again — that would count them twice.</div>
+        <div className="mt-1 text-xs text-ink-500">In this period: given {inr(advGivenPeriod)} · recovered {inr(advRecPeriod)}</div>
+        <div className="mt-2 text-xs text-ink-600">"Recovered" is only what was actually set off against wages when paying (or recorded as recovered) — not worked out from the worker's balance. An advance is cash paid out early, so it is <b>not a cost</b>: the wages it pays for are already in Labour.</div>
       </div>
       {advMemo.length > 0 && (
         <div className="rounded-lg border border-slate-200 p-4">
           <div className="mb-2 font-semibold text-ink-900">Memo: advances recoverable from wages, by site <span className="font-normal text-ink-500">(not a cost)</span></div>
-          <table className="w-full text-[13px]"><thead><tr className="text-left text-xs text-ink-500"><th className="py-1">Site</th><th className="py-1 text-right">Given in period</th><th className="py-1 text-right">Still to recover</th></tr></thead>
-            <tbody>{advMemo.map(([pid, c]) => <tr key={pid} className="border-t border-slate-100"><td className={cx("py-1", pid === "none" && "text-amber-700")}>{pid === "none" ? "No site recorded (older entries)" : pname(pid)}</td>
-              <td className="py-1 text-right tabular-nums">{inr(c.given)}</td><td className="py-1 text-right tabular-nums">{inr(c.open)}</td></tr>)}</tbody></table>
-          <div className="mt-1 text-[11px] text-ink-500">A worker's most recent advances are counted as the ones still to recover.</div>
+          <table className="w-full text-[13px]"><thead><tr className="text-left text-xs text-ink-500"><th className="py-1">Site</th><th className="py-1 text-right">Given in period</th><th className="py-1 text-right">Recovered in period</th><th className="py-1 text-right">Still to recover</th></tr></thead>
+            <tbody>{advMemo.map(([pid, c]) => <tr key={pid} className="border-t border-slate-100"><td className={cx("py-1", pid === "none" && "text-amber-700")}>{pname(pid)}</td>
+              <td className="py-1 text-right tabular-nums">{inr(c.given)}</td><td className="py-1 text-right tabular-nums">{inr(c.rec)}</td><td className="py-1 text-right tabular-nums">{inr(c.open)}</td></tr>)}</tbody></table>
+          <div className="mt-1 text-[11px] text-ink-500">Per worker: Reports → Wage advances.</div>
         </div>
       )}
       </div>
@@ -305,6 +303,9 @@ function PnL({ from, to, basis, gstMode: gm, setCsv }: P) {
         {officeCost >= 0
           ? <div className="flex justify-between"><span>Less: Head office & overhead (net cost)</span><span className="tabular-nums">− {inr(officeCost)}</span></div>
           : <div className="flex justify-between"><span>Add: Head office (net income{noSiteAmt > 0 ? ", incl. sales with no site" : ""})</span><span className="tabular-nums">+ {inr(-officeCost)}</span></div>}
+        {hoParts.some(([, v]) => Math.abs(v) > 0.009) && <div className="ml-4 space-y-0.5 border-l-2 border-slate-200 pl-3 text-xs text-ink-600" data-testid="ho-parts">
+          {hoParts.filter(([, v]) => Math.abs(v) > 0.009).map(([l, v]) => <div key={l} className="flex justify-between"><span>{l}</span><span className="tabular-nums">{v < 0 ? `− ${inr(-v)}` : inr(v)}</span></div>)}
+        </div>}
         <div className={cx("flex justify-between border-t border-slate-300 pt-2 text-base font-semibold", siteProfit - officeCost < 0 ? "text-red-600" : "text-emerald-700")}><span>Net profit / loss</span><span className="tabular-nums">{inr(siteProfit - officeCost)}</span></div>
         <div className="pt-2 text-xs text-ink-500">{basis === "invoiced"
           ? <>Income is invoices dated in the period (sent, not void; drafts left out){gstMode === "excl" ? ", without GST — GST collected belongs to the government. Costs are also without the GST you can claim back" : ", with GST"}. </>
@@ -327,16 +328,32 @@ function ReceivablesR({ setCsv }: P) {
       { h: "To receive", v: r => r.receivable, money: true, total: true, bold: true }]} />;
 }
 
+/** Wage payments made for a week: how much of the worker's (or team's) pay that week was allowances, so the
+ *  cash book shows where transport allowance was paid. Only a note — the payment amount is unchanged. */
+function useWeekAllowances(rows: Row[]) {
+  const weeks = rows.filter(r => r.category === "wage_payment" && r.week_start).map(r => String(r.week_start)).sort();
+  const q = useList("wage_adjustments", { select: "employee_id,adj_date,amount", eq: { kind: "allowance" }, gte: { adj_date: weeks[0] }, lte: { adj_date: weeks.length ? addDays(weeks[weeks.length - 1], 6) : undefined },
+    order: [{ col: "adj_date" }], enabled: weeks.length > 0 });
+  return (r: Row) => {
+    if (r.category !== "wage_payment" || !r.week_start || !q.data) return "";
+    const emps = new Set(((r.lines as Row[] | undefined) ?? [r]).filter(x => !x.is_void).map(x => x.employee_id));
+    const end = addDays(r.week_start, 6);
+    const v = q.data.filter(a => emps.has(a.employee_id) && a.adj_date >= r.week_start && a.adj_date <= end).reduce((t, a) => t + n(a.amount), 0);
+    return v > 0 ? `incl. allowances ${inr(v)}` : "";
+  };
+}
+
 function DayBook({ from, to, project, account, accType, ttype, category, setCsv }: P) {
   const list = useList("v_transactions", { gte: { txn_date: from }, lte: { txn_date: to },
     eq: { project_id: project || undefined, account_id: account || undefined, account_type: accType || undefined, category: ttype || undefined, expense_category_id: category || undefined },
     order: [{ col: "txn_date" }, { col: "created_at" }] });
-  if (list.isLoading) return <Loading />;
   const rows = groupWageBatches((list.data ?? []).filter(r => !r.is_void));   // a team wage payment = one line
+  const allowNote = useWeekAllowances(rows);
+  if (list.isLoading) return <Loading />;
   return <RTable rows={rows} setCsv={setCsv}
     cols={[{ h: "Date", v: r => fmtDate(r.txn_date) }, { h: "No.", v: r => r.txn_no }, { h: "Type", v: r => CATEGORY_LABEL[r.category] },
       { h: "Party / worker / category", v: r => r.party_name ?? r.employee_name ?? r.expense_category ?? r.team_name ?? "" }, { h: "Project", v: r => r.project_code },
-      { h: "Account", v: r => r.account_name }, { h: "Mode", v: r => MODE_LABEL[r.mode] }, { h: "Notes", v: r => r.description },
+      { h: "Account", v: r => r.account_name }, { h: "Mode", v: r => MODE_LABEL[r.mode] }, { h: "Notes", v: r => [r.description, allowNote(r)].filter(Boolean).join(" · ") },
       { h: "In", v: r => r.direction === "in" ? n(r.amount) : null, money: true, total: true, cls: () => "text-emerald-700" },
       { h: "Out", v: r => r.direction === "out" ? n(r.amount) : null, money: true, total: true }]} />;
 }
@@ -344,19 +361,20 @@ function DayBook({ from, to, project, account, accType, ttype, category, setCsv 
 function AccountStatement({ from, to, account, setCsv }: P) {
   const accounts = useAccounts();
   const acc = (accounts.data ?? []).find(a => a.id === account);
-  const all = useList("v_transactions", { select: "id,txn_no,txn_date,category,direction,amount,is_void,party_name,employee_name,expense_category,description,project_code,reference,created_at,batch_id,team_name,week_start,employee_code", eq: { account_id: account }, lte: { txn_date: to }, order: [{ col: "txn_date" }, { col: "created_at" }], enabled: !!account });
-  if (!account) return <Empty title="Choose a bank or petty cash account" />;
-  if (all.isLoading || !acc) return <Loading />;
+  const all = useList("v_transactions", { select: "id,txn_no,txn_date,category,direction,amount,is_void,party_name,employee_name,expense_category,description,project_code,reference,created_at,batch_id,team_name,week_start,employee_code,employee_id", eq: { account_id: account }, lte: { txn_date: to }, order: [{ col: "txn_date" }, { col: "created_at" }], enabled: !!account });
   const live = (all.data ?? []).filter(r => !r.is_void);
-  const opening = n(acc.opening_balance) + live.filter(r => r.txn_date < from).reduce((s, r) => s + (r.direction === "in" ? n(r.amount) : -n(r.amount)), 0);
+  const opening = n(acc?.opening_balance) + live.filter(r => r.txn_date < from).reduce((s, r) => s + (r.direction === "in" ? n(r.amount) : -n(r.amount)), 0);
   let bal = opening;
   const rows = groupWageBatches(live.filter(r => r.txn_date >= from)).map(r => { bal += r.direction === "in" ? n(r.amount) : -n(r.amount); return { ...r, bal } as Row; });
+  const allowNote = useWeekAllowances(rows);
+  if (!account) return <Empty title="Choose a bank or petty cash account" />;
+  if (all.isLoading || !acc) return <Loading />;
   return (
     <div>
       <div className="flex justify-between border-b border-slate-100 bg-slate-50 px-6 py-2 text-sm"><span>{acc.name} — opening balance</span><b className="tabular-nums">{inr(opening)}</b></div>
       <RTable rows={rows} setCsv={setCsv} empty="No entries in this period"
         cols={[{ h: "Date", v: r => fmtDate(r.txn_date) }, { h: "No.", v: r => r.txn_no }, { h: "Type", v: r => CATEGORY_LABEL[r.category] },
-          { h: "Detail", v: r => [r.party_name ?? r.employee_name ?? r.expense_category, r.description].filter(Boolean).join(" — ") }, { h: "Project", v: r => r.project_code },
+          { h: "Detail", v: r => [r.party_name ?? r.employee_name ?? r.expense_category, r.description, allowNote(r)].filter(Boolean).join(" — ") }, { h: "Project", v: r => r.project_code },
           { h: "In", v: r => r.direction === "in" ? n(r.amount) : null, money: true, total: true }, { h: "Out", v: r => r.direction === "out" ? n(r.amount) : null, money: true, total: true },
           { h: "Balance", v: r => r.bal, money: true, bold: true }]} />
       <div className="flex justify-between border-t border-slate-200 px-6 py-3 text-sm font-semibold"><span>Closing balance</span><span className="tabular-nums">{inr(bal)}</span></div>
@@ -368,21 +386,39 @@ function ExpensesR({ from, to, project, account, accType, category, detail, setC
   const list = useList("v_transactions", { select: "id,txn_no,txn_date,expense_category,amount,is_void,project_code,project_name,account_name,description,mode",
     eq: { category: "expense", project_id: project || undefined, account_id: account || undefined, account_type: accType || undefined, expense_category_id: category || undefined },
     gte: { txn_date: from }, lte: { txn_date: to }, order: [{ col: "txn_date" }, { col: "created_at" }] });
+  // allowances from the wage sheet (transport etc.): paid to the worker with his wages, not from a separate voucher.
+  // Left out when an account is chosen, because they are not paid from one account on their own.
+  const withAllow = !account && !accType;
+  const allow = useList("wage_adjustments", { select: "id,employee_id,project_id,adj_date,label,amount,expense_category_id", eq: { kind: "allowance", project_id: project || undefined, expense_category_id: category || undefined },
+    gte: { adj_date: from }, lte: { adj_date: to }, order: [{ col: "adj_date" }], enabled: withAllow });
+  const cats = useCategories(); const emps = useEmployees(); const projects = useProjects();
   const live = useMemo(() => (list.data ?? []).filter(t => !t.is_void), [list.data]);
+  const allowRows = useMemo(() => (withAllow ? allow.data ?? [] : []).map(a => {
+    const p = (projects.data ?? []).find(x => x.id === a.project_id);
+    return { id: "adj:" + a.id, txn_no: "Wage sheet", txn_date: a.adj_date, expense_category: (cats.data ?? []).find(c => c.id === a.expense_category_id)?.name ?? "Allowance (no category)",
+      amount: n(a.amount), project_code: p ? projectLabel(p) : "", account_name: "With wages", mode: null, is_allow: true,
+      description: `${(emps.data ?? []).find(e => e.id === a.employee_id)?.name ?? ""} — ${a.label}` } as Row;
+  }), [withAllow, allow.data, cats.data, emps.data, projects.data]);
   const eitems = useList("expense_items", { select: "transaction_id,description,qty,unit,sort_order", inList: { transaction_id: live.map(t => t.id) }, order: [{ col: "sort_order" }], enabled: detail && live.length > 0 });
   const itemsOf = (id: string) => (eitems.data ?? []).filter(i => i.transaction_id === id).map(i => `${i.description} ${qty(i.qty)}${i.unit ? " " + i.unit : ""}`).join(", ");
   const rows = useMemo(() => {
     const m = new Map<string, Row>();
-    for (const t of live) { const k = t.expense_category ?? "Other"; const r = m.get(k) ?? { cat: k, count: 0, amount: 0 }; r.count++; r.amount += n(t.amount); m.set(k, r); }
+    for (const t of [...live, ...allowRows]) {
+      const k = (t.expense_category ?? "Other") + (t.is_allow ? " — paid with wages" : "");
+      const r = m.get(k) ?? { cat: k, count: 0, amount: 0 }; r.count++; r.amount += n(t.amount); m.set(k, r);
+    }
     return [...m.values()].sort((a, b) => b.amount - a.amount);
-  }, [live]);
-  if (list.isLoading) return <Loading />;
-  if (detail) return <RTable rows={live} setCsv={setCsv} empty="No expenses for these filters"
+  }, [live, allowRows]);
+  if (list.isLoading || (withAllow && allow.isLoading)) return <Loading />;
+  const note = withAllow && allowRows.length > 0
+    ? <div className="px-6 py-3 text-xs text-ink-500">Rows marked "paid with wages" are allowances entered on the wage sheet. The cash for them leaves in the wage payment (in the cash book as Wage payment), so they are not a separate voucher. They are already in the P&L under Transport & allowances.</div>
+    : null;
+  if (detail) return <div><RTable rows={[...live, ...allowRows].sort((a, b) => String(a.txn_date).localeCompare(String(b.txn_date)))} setCsv={setCsv} empty="No expenses for these filters"
     cols={[{ h: "Date", v: r => fmtDate(r.txn_date) }, { h: "No.", v: r => r.txn_no }, { h: "Category", v: r => r.expense_category, bold: true }, { h: "Project", v: r => r.project_code },
-      { h: "Paid from", v: r => r.account_name }, { h: "Mode", v: r => MODE_LABEL[r.mode] }, { h: "Items", v: r => itemsOf(r.id) || r.description }, { h: "Amount", v: r => n(r.amount), money: true, total: true }]} />;
+      { h: "Paid from", v: r => r.account_name }, { h: "Mode", v: r => r.mode ? MODE_LABEL[r.mode] : "" }, { h: "Items", v: r => r.is_allow ? r.description : itemsOf(r.id) || r.description }, { h: "Amount", v: r => n(r.amount), money: true, total: true }]} />{note}</div>;
   const total = rows.reduce((s, r) => s + r.amount, 0);
-  return <RTable rows={rows} setCsv={setCsv} empty="No expenses for these filters" cols={[{ h: "Category", v: r => r.cat, bold: true }, { h: "Entries", v: r => r.count, num: true, total: true },
-    { h: "Amount", v: r => r.amount, money: true, total: true }, { h: "Share", v: r => total ? `${(r.amount / total * 100).toFixed(1)}%` : "" }]} />;
+  return <div><RTable rows={rows} setCsv={setCsv} empty="No expenses for these filters" cols={[{ h: "Category", v: r => r.cat, bold: true }, { h: "Entries", v: r => r.count, num: true, total: true },
+    { h: "Amount", v: r => r.amount, money: true, total: true }, { h: "Share", v: r => total ? `${(r.amount / total * 100).toFixed(1)}%` : "" }]} />{note}</div>;
 }
 function Ageing({ project, setCsv }: P) {
   const list = useList("v_bill_balances", { eq: { project_id: project || undefined }, order: [{ col: "bill_date" }] });
@@ -711,13 +747,20 @@ function WageRegister({ from, to, project, team, setCsv }: P) {
   const lines = useList("v_wage_lines", { select: "id,employee_id,project_id,day_value,wage,work_date", lte: { work_date: to } });
   const adj = useList("wage_adjustments", { select: "id,employee_id,kind,amount,project_id,adj_date", lte: { adj_date: to } });
   const tx = useList("v_transactions", { select: "id,employee_id,category,amount,is_void,txn_date", inList: { category: ["wage_payment", "labour_advance"] }, lte: { txn_date: to } });
+  const opens = useList("employee_openings", { select: "employee_id,opening_balance,opening_advance,opening_date", order: [{ col: "employee_id" }] });
+  const recs = useList("v_advance_setoffs", { select: "id,employee_id,setoff_date,amount", lte: { setoff_date: to }, order: [{ col: "setoff_date" }] });
   const siteName = (id: string) => { const p = (projects.data ?? []).find(p => p.id === id); return p ? (p.name || p.code) : "?"; };
   const rows = useMemo(() => (emps.data ?? []).filter(e => !team || e.team_id === team).map(e => {
     const L = (lines.data ?? []).filter(x => x.employee_id === e.id), A = (adj.data ?? []).filter(x => x.employee_id === e.id), T = (tx.data ?? []).filter(x => x.employee_id === e.id && !x.is_void);
     const inP = (d: string) => d >= from && d <= to;
     const sgn = (a: Row) => a.kind === "allowance" ? n(a.amount) : -n(a.amount);
-    const opening = L.filter(x => x.work_date < from).reduce((s, x) => s + n(x.wage), 0) + A.filter(x => x.adj_date < from).reduce((s, x) => s + sgn(x), 0)
+    // the worker's own opening balance (money from before the app) counts from its date
+    const ob = (opens.data ?? []).find(x => x.employee_id === e.id && x.opening_date <= to);
+    const opening = n(ob?.opening_balance) - n(ob?.opening_advance)
+      + L.filter(x => x.work_date < from).reduce((s, x) => s + n(x.wage), 0) + A.filter(x => x.adj_date < from).reduce((s, x) => s + sgn(x), 0)
       - T.filter(x => x.txn_date < from).reduce((s, x) => s + n(x.amount), 0);
+    const advOut = n(ob?.opening_advance) + T.filter(x => x.category === "labour_advance").reduce((s, x) => s + n(x.amount), 0)
+      - (recs.data ?? []).filter(x => x.employee_id === e.id).reduce((s, x) => s + n(x.amount), 0);
     const LP = L.filter(x => inP(x.work_date)), AP = A.filter(x => inP(x.adj_date)), TP = T.filter(x => inP(x.txn_date));
     const LS = project ? LP.filter(x => x.project_id === project) : LP;   // site filter: that site's days & earnings
     const bySite = new Map<string, { d: number; w: number }>();
@@ -727,9 +770,9 @@ function WageRegister({ from, to, project, team, setCsv }: P) {
     const allow = AP.filter(x => x.kind === "allowance").reduce((s, x) => s + n(x.amount), 0), ded = AP.filter(x => x.kind === "deduction").reduce((s, x) => s + n(x.amount), 0);
     const adv = TP.filter(x => x.category === "labour_advance").reduce((s, x) => s + n(x.amount), 0), paid = TP.filter(x => x.category === "wage_payment").reduce((s, x) => s + n(x.amount), 0);
     return { code: e.code, name: e.name, team: (teams.data ?? []).find(x => x.id === e.team_id)?.name ?? "", sites, days: LS.reduce((s, x) => s + n(x.day_value), 0), earned,
-      opening, allow, ded, adv, paid, closing: opening + earnedAll + allow - ded - adv - paid, active: LS.length > 0 || (!project && (AP.length > 0 || TP.length > 0)) };
-  }).filter(r => r.active || (!project && Math.abs(r.closing) > 0.009)), [emps.data, teams.data, lines.data, adj.data, tx.data, team, project, from, to, projects.data]);
-  if (lines.isLoading || emps.isLoading || tx.isLoading) return <Loading />;
+      opening, allow, ded, adv, paid, closing: opening + earnedAll + allow - ded - adv - paid, advOut, active: LS.length > 0 || (!project && (AP.length > 0 || TP.length > 0)) };
+  }).filter(r => r.active || (!project && (Math.abs(r.closing) > 0.009 || r.advOut > 0.009))), [emps.data, teams.data, lines.data, adj.data, tx.data, opens.data, recs.data, team, project, from, to, projects.data]);
+  if (lines.isLoading || emps.isLoading || tx.isLoading || opens.isLoading || recs.isLoading) return <Loading />;
   return (
     <div>
       <RTable rows={rows} setCsv={setCsv} empty="No wages in this period"
@@ -739,10 +782,43 @@ function WageRegister({ from, to, project, team, setCsv }: P) {
           { h: project ? "Earned (this site)" : "Earned", v: r => r.earned, money: true, total: true },
           { h: "Allowances", v: r => r.allow, money: true, total: true }, { h: "Deductions", v: r => r.ded, money: true, total: true },
           { h: "Advances", v: r => r.adv, money: true, total: true }, { h: "Paid", v: r => r.paid, money: true, total: true },
-          { h: "Closing balance", v: r => r.closing, money: true, total: true, bold: true, cls: r => r.closing < 0 ? "text-amber-700" : undefined }]} />
-      <div className="px-6 py-3 text-xs text-ink-500">Closing balance = opening balance + earned (all sites) + allowances − deductions − advances − paid. A minus balance means the worker has taken more than earned (advance still to recover). Opening balance carries earlier months, so this period is never mixed with them.{project ? " Days and earnings are for the chosen site; balances are for the whole worker, because a worker is paid as one person." : ""}</div>
+          { h: "Closing balance", v: r => r.closing, money: true, total: true, bold: true, cls: r => r.closing < 0 ? "text-amber-700" : undefined },
+          { h: "Advance to recover", v: r => r.advOut, money: true, total: true, cls: r => r.advOut > 0.009 ? "text-amber-700" : "text-ink-300" }]} />
+      <div className="px-6 py-3 text-xs text-ink-500">Closing balance = opening balance + earned (all sites) + allowances − deductions − advances − paid. A minus balance means the worker has taken more than earned. Opening balance carries earlier months and the worker's own opening balance, so this period is never mixed with them. "Advance to recover" is the advance not yet set off against wages on the To date — it is already inside the closing balance, shown on its own so it is never lost.{project ? " Days and earnings are for the chosen site; balances are for the whole worker, because a worker is paid as one person." : ""}</div>
     </div>
   );
+}
+
+function AdvancesR({ team, detail, setCsv }: P) {
+  const adv = useList("v_advances", { select: "advance_id,advance_source,employee_id,employee_code,employee_name,team_id,project_id,project_name,adv_date,ref,amount,recovered,outstanding", order: [{ col: "adv_date" }] });
+  const recs = useList("v_advance_setoffs", { select: "id,advance_id,setoff_date,amount,payment_no,note", order: [{ col: "setoff_date" }] });
+  const teams = useTeams();
+  const list = (adv.data ?? []).filter(a => !team || a.team_id === team);
+  const site = (a: Row) => a.project_name ?? (a.advance_source === "opening" ? "Before the app" : "No site");
+  const byWorker = useMemo(() => {
+    const m = new Map<string, Row>();
+    for (const a of list) {
+      const r = m.get(a.employee_id) ?? { code: a.employee_code, name: a.employee_name, team: (teams.data ?? []).find(t => t.id === a.team_id)?.name ?? "", given: 0, rec: 0, out: 0, sites: new Map<string, number>() };
+      r.given += n(a.amount); r.rec += n(a.recovered); r.out += n(a.outstanding);
+      if (n(a.outstanding) > 0.009) r.sites.set(site(a), (r.sites.get(site(a)) ?? 0) + n(a.outstanding));
+      m.set(a.employee_id, r);
+    }
+    return [...m.values()].map(r => ({ ...r, siteText: [...(r.sites as Map<string, number>).entries()].map(([k, v]) => `${k} ${inr(v)}`).join(" · ") }) as Row)
+      .sort((a, b) => b.out - a.out || String(a.name).localeCompare(String(b.name)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adv.data, teams.data, team]);
+  if (adv.isLoading || recs.isLoading) return <Loading />;
+  const note = <div className="px-6 py-3 text-xs text-ink-500">Given = advances paid in cash (plus any opening advance entered on the worker). Recovered = what was set off against wages when paying (the "Recover from advance" box in Pay wages), or recorded as recovered. Still to recover = given − recovered. Advances are not a cost in the P&L.</div>;
+  if (detail) return <div><RTable rows={list} setCsv={setCsv} empty="No advances"
+    cols={[{ h: "Date", v: r => fmtDate(r.adv_date) }, { h: "No.", v: r => r.ref }, { h: "Worker", v: r => `${r.employee_name} (${r.employee_code})`, bold: true }, { h: "Site", v: r => site(r) },
+      { h: "Given", v: r => n(r.amount), money: true, total: true }, { h: "Recovered", v: r => n(r.recovered), money: true, total: true },
+      { h: "Recoveries", v: r => (recs.data ?? []).filter(x => x.advance_id === r.advance_id).map(x => `${fmtDate(x.setoff_date)} ${inr(x.amount)}${x.payment_no ? ` (${x.payment_no})` : ""}`).join(", ") },
+      { h: "Still to recover", v: r => n(r.outstanding), money: true, total: true, bold: true, cls: r => n(r.outstanding) > 0.009 ? "text-amber-700" : "text-ink-400" }]} />{note}</div>;
+  return <div><RTable rows={byWorker} setCsv={setCsv} empty="No advances"
+    cols={[{ h: "Code", v: r => r.code }, { h: "Worker", v: r => r.name, bold: true }, { h: "Team", v: r => r.team },
+      { h: "Given", v: r => r.given, money: true, total: true }, { h: "Recovered", v: r => r.rec, money: true, total: true },
+      { h: "Still to recover", v: r => r.out, money: true, total: true, bold: true, cls: r => r.out > 0.009 ? "text-amber-700" : "text-ink-400" },
+      { h: "Outstanding by site", v: r => r.siteText }]} />{note}</div>;
 }
 
 function AttendanceSummary({ from, to, project, team, setCsv }: P) {

@@ -116,8 +116,14 @@ export function EmployeeForm({ open, onClose, initial }: Base) {
   const [f, setF] = useState<Row>({});
   const [p, setP] = useState<Row>({});
   const [rates, setRates] = useState<Row[]>([]);
+  const [ob, setOb] = useState<Row>({});
+  const [ob0, setOb0] = useState<Row | null>(null);
   useEffect(() => {
     if (!open) return;
+    setOb({ opening_balance: "", opening_advance: "", opening_date: "", note: "" }); setOb0(null);
+    if (initial?.id && fin) supabase.from("employee_openings").select("*").eq("employee_id", initial.id).maybeSingle().then(({ data }) => {
+      if (data) { const d = data as Row; setOb0(d); setOb({ opening_balance: n(d.opening_balance) ? String(d.opening_balance) : "", opening_advance: n(d.opening_advance) ? String(d.opening_advance) : "", opening_date: d.opening_date ?? "", note: d.note ?? "" }); }
+    });
     setF(initial ?? { code: "", name: "", phone: "", team_id: "", designation: "", staff_type: "labour", wage_type: "daily", joined_on: todayISO(), active: true, rate: "", rate_from: todayISO() });
     setP({}); setRates([]);
     if (initial?.id && fin) {
@@ -131,9 +137,13 @@ export function EmployeeForm({ open, onClose, initial }: Base) {
     let id = initial?.id as string | undefined;
     if (id) await updateRow("employees", id, v); else id = (await insertRow("employees", v)).id;
     if (fin && n(f.rate) > 0) await upsertRow("employee_rates", { employee_id: id, rate: n(f.rate), effective_from: f.rate_from || todayISO() }, "employee_id,effective_from");
+    // opening balance: saved when entered, or when an existing one is changed (set both to 0 to clear it)
+    if (fin && (ob0 || n(ob.opening_balance) > 0 || n(ob.opening_advance) > 0))
+      await upsertRow("employee_openings", { employee_id: id, opening_balance: n(ob.opening_balance), opening_advance: n(ob.opening_advance), opening_date: ob.opening_date || ob0?.opening_date || todayISO(), note: ob.note || null }, "employee_id");
     if (fin && Object.keys(p).length) await upsertRow("employee_private", clean({ employee_id: id, aadhaar: p.aadhaar, bank_name: p.bank_name, bank_account: p.bank_account, ifsc: p.ifsc, pf_no: p.pf_no, esic_no: p.esic_no, address: p.address, emergency_contact: p.emergency_contact }), "employee_id");
   }, initial ? "Worker updated" : "Worker added");
-  const ok = f.code?.trim() && f.name?.trim() && (!fin || initial?.id || n(f.rate) > 0);
+  const obNeedsDate = (n(ob.opening_balance) > 0 || n(ob.opening_advance) > 0) && !ob.opening_date;
+  const ok = f.code?.trim() && f.name?.trim() && (!fin || initial?.id || n(f.rate) > 0) && !obNeedsDate;
   return (
     <Modal open={open} onClose={onClose} width="max-w-3xl" title={initial ? `Edit ${initial.name}` : "New worker / staff"} footer={<Footer onClose={onClose} busy={save.isPending} disabled={!ok} />}>
       <form id="xform" onSubmit={e => { e.preventDefault(); save.mutate(undefined, { onSuccess: onClose }); }} className="space-y-5">
@@ -162,6 +172,19 @@ export function EmployeeForm({ open, onClose, initial }: Base) {
                 {rates.map(r => <div key={r.id} className="flex justify-between border-t border-slate-100 py-1"><span>{fmtDate(r.effective_from)}</span><span className="tabular-nums">{inr(r.rate)}</span></div>)}
               </div>
             )}
+          </div>
+        )}
+        {fin && (
+          <div className="rounded-lg border border-slate-200 p-4">
+            <div className="mb-1 text-sm font-semibold text-ink-700">Opening balance <span className="font-normal text-ink-500">(only for money from before you started using this app)</span></div>
+            <div className="mb-3 text-xs text-ink-500">Balance = opening owed − opening advance + earned + allowances − deductions − advances − paid. Leave empty if the worker starts fresh.</div>
+            <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+              <Field label="Wages we owe him" hint="Unpaid wages on that date"><MoneyInput value={ob.opening_balance ?? ""} onChange={v => setOb({ ...ob, opening_balance: v })} /></Field>
+              <Field label="Advance he holds" hint="Still to recover on that date"><MoneyInput value={ob.opening_advance ?? ""} onChange={v => setOb({ ...ob, opening_advance: v })} /></Field>
+              <Field label="As on date" required={n(ob.opening_balance) > 0 || n(ob.opening_advance) > 0} error={obNeedsDate ? "Enter the date these figures were true on" : undefined}>
+                <Input type="date" max={todayISO()} value={ob.opening_date ?? ""} onChange={e => setOb({ ...ob, opening_date: e.target.value })} /></Field>
+              <Field label="Note"><Input value={ob.note ?? ""} onChange={e => setOb({ ...ob, note: e.target.value })} placeholder="e.g. from old register" /></Field>
+            </div>
           </div>
         )}
         {fin && (

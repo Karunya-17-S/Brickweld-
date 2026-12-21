@@ -256,14 +256,15 @@ function printPO(po: Row, items: Row[], supplier: Row | undefined, project: Row 
     @page{size:A4;margin:12mm}
     body{font-family:Inter,Arial,sans-serif;color:#1e2235;margin:0;font-size:12.5px}h1{font-size:20px;margin:0}table{width:100%;border-collapse:collapse;margin-top:16px}
     th,td{border-bottom:1px solid #e2e8f0;padding:7px 8px;text-align:left;vertical-align:top}th{background:#f8fafc;font-size:11px;text-transform:uppercase;color:#64748b}.r{text-align:right}
-    .top{display:flex;justify-content:space-between;gap:16px;align-items:flex-start}.co{display:flex;gap:14px;align-items:flex-start}.co img{max-width:120px;max-height:70px;object-fit:contain}
+    .top{display:flex;justify-content:space-between;gap:16px;align-items:center}.co{display:flex;gap:16px;align-items:center}.co .logo{width:30%;flex:0 0 30%;height:115px;display:flex;align-items:center;justify-content:center}.co .logo img{max-width:100%;max-height:115px;object-fit:contain}
+    .sig{height:65px;display:flex;align-items:center;justify-content:center;margin:6px 0 2px}.sig img{max-height:65px;max-width:210px;object-fit:contain}
     .muted{color:#64748b}.small{font-size:11px}.title{font-size:22px;font-weight:600;letter-spacing:.5px}.box{border:1px solid #e2e8f0;border-radius:6px;padding:10px 12px;margin-top:14px;display:flex;gap:30px}
     tfoot td{border:0}tr{page-break-inside:avoid}</style></head><body>
-    <div class=top><div class=co>${company.logo_data ? `<img src="${esc(company.logo_data)}" alt="">` : ""}<div><h1>${esc(name)}</h1>
+    <div class=top><div class=co>${company.logo_data ? `<div class=logo><img src="${esc(company.logo_data)}" alt=""></div>` : ""}<div><h1>${esc(name)}</h1>
       <div class="muted small" style="white-space:pre-line">${esc(company.address ?? "")}</div>${company.gstin ? `<div class=small>GSTIN ${esc(company.gstin)}</div>` : ""}${company.phone ? `<div class=small>${esc(company.phone)}</div>` : ""}</div></div>
-      <div class=r><div class=title>PURCHASE ORDER</div><b>${esc(po.po_no)}</b><br>${fmtDate(po.po_date)}</div></div>
-    <div class=box><div><div class="muted small">Supplier</div><b>${esc(supplier?.name)}</b>${supplier?.address ? `<div class=small style="white-space:pre-line">${esc(supplier.address)}</div>` : ""}${supplier?.gstin ? `<div class=small>GSTIN ${esc(supplier.gstin)}</div>` : ""}</div>
-      <div><div class="muted small">Deliver to</div><b>${esc(project?.name)}</b>${project?.site_address ? `<div class=small style="white-space:pre-line">${esc(project.site_address)}</div>` : ""}${po.expected_date ? `<div class=small>Expected by ${fmtDate(po.expected_date)}</div>` : ""}</div></div>
+      <div class=r><div class=title>PURCHASE ORDER</div>${esc(po.po_no)}<br>${fmtDate(po.po_date)}</div></div>
+    <div class=box><div><div class="muted small">Supplier</div>${esc(supplier?.name)}${supplier?.address ? `<div class=small style="white-space:pre-line">${esc(supplier.address)}</div>` : ""}${supplier?.gstin ? `<div class=small>GSTIN ${esc(supplier.gstin)}</div>` : ""}</div>
+      <div><div class="muted small">Deliver to</div>${esc(project?.name)}${project?.site_address ? `<div class=small style="white-space:pre-line">${esc(project.site_address)}</div>` : ""}${po.expected_date ? `<div class=small>Expected by ${fmtDate(po.expected_date)}</div>` : ""}</div></div>
     <table><thead><tr><th>S.No</th><th>Material</th><th>HSN</th><th>Unit</th><th class=r>Qty</th><th class=r>Rate</th><th class=r>GST</th><th class=r>Amount</th></tr></thead><tbody>${rows}</tbody>
     <tfoot><tr><td colspan=7 class=r>Sub total</td><td class=r>${inr(po.subtotal)}</td></tr>${po.gst_type === "inter" ? `<tr><td colspan=7 class=r>IGST</td><td class=r>${inr(po.tax_amount)}</td></tr>` : `<tr><td colspan=7 class=r>CGST</td><td class=r>${inr(sp.cgst)}</td></tr><tr><td colspan=7 class=r>SGST</td><td class=r>${inr(sp.sgst)}</td></tr>`}<tr><td colspan=7 class=r><b>Total</b></td><td class=r><b>${inr(po.total)}</b></td></tr></tfoot></table>
     ${po.terms ? `<p><b>Terms:</b> ${esc(po.terms)}</p>` : ""}

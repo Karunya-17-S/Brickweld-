@@ -419,6 +419,63 @@ console.log("\n16. 16 Dec: advances / wages carry a site, master deletes, machin
   check("Plain site change is recorded too", Number((await one("acc", "SELECT count(*) c FROM machine_movements WHERE machine_id=$1", [m])).c) === 3);
 }
 
+console.log("\n17. 21 Dec: advance recovery, worker opening balance, allowance category");
+{
+  const e = (await one("acc", "INSERT INTO employees(code,name) VALUES ('ADV-1','Advance Tester') RETURNING id")).id;
+  await must("acc", "INSERT INTO employee_rates(employee_id,rate,effective_from) VALUES ($1,1000,'2026-01-01')", [e]);
+  await admin("INSERT INTO attendance(employee_id,project_id,work_date,day_value) SELECT $1,$2,d,1 FROM generate_series('2026-12-01'::date,'2026-12-10'::date,'1 day') d", [e, proj.id]);
+  const bal = async () => await one("acc", "SELECT balance::float b, advance_given::float g, advance_recovered::float r, advance_outstanding::float o, wages_due::float d FROM v_labour_balances WHERE employee_id=$1", [e]);
+  await must("acc", "SELECT pay_wages($1,'2026-12-02',NULL,'cash',NULL,NULL,$2,'labour_advance')", [petty.id, J([{ employee_id: e, amount: 4000, project_id: proj.id }])]);
+  let b = await bal();
+  check("Advance: earned 10,000, advance 4,000 → net 6,000, outstanding 4,000, wages due 10,000", b.b === 6000 && b.g === 4000 && b.o === 4000 && b.d === 10000, J(b));
+  check("Outstanding does NOT fall just because wages earned exceed the advance", b.r === 0);
+  await must("acc", "SELECT pay_wages($1,'2026-12-11','2026-12-07','cash',NULL,NULL,$2)", [petty.id, J([{ employee_id: e, amount: 4500, recover: 1500, project_id: proj.id }])]);
+  b = await bal();
+  check("Pay ₹4,500 + recover ₹1,500 → outstanding 2,500, net 1,500, wages due 4,000", b.o === 2500 && b.r === 1500 && b.b === 1500 && b.d === 4000, J(b));
+  const so = await must("acc", "SELECT project_id, amount::float a, payment_id FROM v_advance_setoffs WHERE employee_id=$1", [e]);
+  check("Recovery row carries the advance's site and the payment", so.length === 1 && so[0].project_id === proj.id && !!so[0].payment_id, J(so));
+  check("Recovering more than outstanding is refused", !!(await as("acc", "SELECT record_advance_setoff($1,9000,'2026-12-11',NULL)", [e])).error);
+  check("Supervisor cannot record a recovery", !!(await as("sup", "SELECT record_advance_setoff($1,100,'2026-12-11',NULL)", [e])).error);
+  check("Supervisor cannot read advances", (await as("sup", "SELECT count(*)::int n FROM v_advances")).rows?.[0]?.n === 0 || !!(await as("sup", "SELECT count(*)::int n FROM v_advances")).error);
+  const adv = await one("acc", "SELECT id FROM transactions WHERE employee_id=$1 AND category='labour_advance'", [e]);
+  check("An advance with recoveries cannot be voided", !!(await as("acc", "SELECT void_record('transactions',$1,'test')", [adv.id])).error);
+  const pay = await one("acc", "SELECT id FROM transactions WHERE employee_id=$1 AND category='wage_payment'", [e]);
+  await must("acc", "SELECT void_record('transactions',$1,'wrong amount')", [pay.id]);
+  b = await bal();
+  check("Voiding the wage payment takes its recovery back", b.o === 4000 && b.r === 0, J(b));
+  await must("acc", "SELECT unvoid_record('transactions',$1)", [pay.id]);
+  check("Un-voiding brings it back", (await bal()).o === 2500);
+  await must("acc", "SELECT record_advance_setoff($1,500,'2026-12-12','settled in hand')", [e]);
+  check("Recovery without cash", (await bal()).o === 2000 && (await bal()).b === 1500);
+  const s2 = await one("acc", "SELECT id FROM advance_setoffs WHERE employee_id=$1 AND payment_id IS NULL AND deleted_at IS NULL", [e]);
+  await must("acc", "SELECT remove_advance_setoff($1,'typo')", [s2.id]);
+  check("A stand-alone recovery can be removed", (await bal()).o === 2500);
+
+  // opening balance
+  const o = (await one("acc", "INSERT INTO employees(code,name) VALUES ('OPN-1','Opening Tester') RETURNING id")).id;
+  await must("acc", "INSERT INTO employee_openings(employee_id,opening_balance,opening_advance,opening_date) VALUES ($1,3000,1200,'2026-11-30')", [o]);
+  check("Supervisor cannot see opening balances", ((await as("sup", "SELECT count(*)::int n FROM employee_openings")).rows?.[0]?.n ?? 0) === 0);
+  check("Supervisor cannot set an opening balance", !!(await as("sup", "INSERT INTO employee_openings(employee_id,opening_balance,opening_date) VALUES ($1,1,'2026-12-01')", [W[0]])).error);
+  const ob = await one("acc", "SELECT balance::float b, advance_outstanding::float o, wages_due::float d FROM v_labour_balances WHERE employee_id=$1", [o]);
+  check("Opening ₹3,000 owed and ₹1,200 advance → net 1,800, advance outstanding 1,200", ob.b === 1800 && ob.o === 1200 && ob.d === 3000, J(ob));
+  const ws = await one("acc", "SELECT prev_balance::float p, balance::float b FROM get_wage_sheet('2026-12-07') WHERE employee_id=$1", [o]);
+  check("Wage sheet carries the opening balance in Previous balance", ws.p === 1800 && ws.b === 1800, J(ws));
+  const ws0 = await as("acc", "SELECT prev_balance::float p FROM get_wage_sheet('2026-11-16') WHERE employee_id=$1", [o]);
+  check("…but not in weeks before its date", (ws0.rows?.[0]?.p ?? 0) === 0, J(ws0));
+  await must("acc", "SELECT record_advance_setoff($1,200,'2026-12-01',NULL)", [o]);
+  check("Opening advance can be recovered", (await one("acc", "SELECT advance_outstanding::float o FROM v_labour_balances WHERE employee_id=$1", [o])).o === 1000);
+  check("Opening advance cannot go below what is recovered", !!(await as("acc", "UPDATE employee_openings SET opening_advance=100 WHERE employee_id=$1", [o])).error);
+  check("Opening date cannot move after a recovery from it", !!(await as("acc", "UPDATE employee_openings SET opening_date='2026-12-05' WHERE employee_id=$1", [o])).error);
+  check("Opening amount without a date is refused", !!(await as("acc", "INSERT INTO employee_openings(employee_id,opening_balance) VALUES ($1,500)", [e])).error);
+
+  // allowance category
+  const a1 = await one("acc", "INSERT INTO wage_adjustments(employee_id,project_id,adj_date,kind,label,amount) VALUES ($1,$2,'2026-12-05','allowance','Transport Allowance',150) RETURNING expense_category_id", [e, proj.id]);
+  const cat = await one("acc", "SELECT name FROM expense_categories WHERE id=$1", [a1.expense_category_id]);
+  check("Transport allowance gets the Transport Allowance category", cat?.name === "Transport Allowance", J(cat));
+  const d1 = await one("acc", "INSERT INTO wage_adjustments(employee_id,project_id,adj_date,kind,label,amount) VALUES ($1,$2,'2026-12-05','deduction','Fine',50) RETURNING expense_category_id", [e, proj.id]);
+  check("Deduction has no category", d1.expense_category_id === null);
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) { console.log("\nFailures:\n - " + failures.join("\n - ")); }
 await pool.end();

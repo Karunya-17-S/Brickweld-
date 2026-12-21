@@ -79,6 +79,7 @@ function Workers() {
         ...(fin ? [
           { key: "rate", header: "Current rate", money: true, value: (r: Row) => n(b(r.id)?.current_rate), render: (r: Row) => b(r.id)?.current_rate ? inr(b(r.id)!.current_rate) : <span className="text-red-600">Not set</span> },
           { key: "bal", header: "Balance due", money: true, total: true, value: (r: Row) => n(b(r.id)?.balance), render: (r: Row) => { const v = n(b(r.id)?.balance); return <span className={v > 0 ? "font-semibold" : v < 0 ? "text-amber-700" : "text-ink-400"}>{inr(v)}{v < 0 ? " adv" : ""}</span>; } },
+          { key: "adv", header: "Advance to recover", money: true, total: true, value: (r: Row) => n(b(r.id)?.advance_outstanding), render: (r: Row) => { const v = n(b(r.id)?.advance_outstanding); return <span className={v > 0 ? "text-amber-700" : "text-ink-300"}>{inr(v)}</span>; } },
         ] as Col[] : []),
         activeCol,
         ...(fin ? [{ key: "x", header: "", csv: false, render: (r: Row) => <button className="text-xs text-red-600 hover:underline" onClick={e => { e.stopPropagation(); ask(r); }}>Delete</button> } as Col] : []),

@@ -35,7 +35,9 @@ def login(b, email):
 same = sql("INSERT INTO projects(code,name,kind,status) VALUES ('9033','9033','site','active') RETURNING id")
 emp = sql("INSERT INTO employees(code,name) VALUES ('L-912','Fix Twelve') RETURNING id")
 sql(f"INSERT INTO employee_rates(employee_id,rate,effective_from) VALUES ('{emp}',800,'2026-01-01')")
-d0 = sql("SELECT (current_date - 3)::text"); d1 = sql("SELECT (current_date - 2)::text"); d2 = sql("SELECT (current_date - 1)::text")
+# three days in LAST week (so the test works on any weekday): its week start + 1, + 2, + 3
+ws = "(current_date - ((extract(dow FROM current_date)::int - (SELECT week_start FROM company_settings WHERE id = 1) + 7) % 7) - 7)"
+d0 = sql(f"SELECT ({ws} + 1)::text"); d1 = sql(f"SELECT ({ws} + 2)::text"); d2 = sql(f"SELECT ({ws} + 3)::text")
 sql(f"INSERT INTO attendance(employee_id,project_id,work_date,day_value) VALUES ('{emp}','{same}','{d0}',1)")
 sql(f"INSERT INTO attendance(employee_id,project_id,work_date,day_value,is_leave) VALUES ('{emp}','{same}','{d1}',0,true)")
 sql(f"INSERT INTO attendance(employee_id,project_id,work_date,day_value) VALUES ('{emp}','{same}','{d2}',0)")
@@ -120,6 +122,7 @@ with sync_playwright() as p:
 
     print("\nMonthly register: leave / absent and Pay wages")
     md.goto(BASE + "/attendance"); md.wait_for_load_state("networkidle"); md.wait_for_timeout(600)
+    md.get_by_role("button", name="Previous week").first.click(); md.wait_for_load_state("networkidle"); md.wait_for_timeout(800)
     wk = md.locator("tr", has_text="Fix Twelve").first.locator("td").all_inner_texts()
     check("Weekly sheet shows the leave and absent day for the worker", len(wk) >= 11 and wk[9].strip() == "1" and wk[10].strip() == "1", str(wk[8:12]))
     md.get_by_text("Monthly register", exact=True).click(); md.wait_for_load_state("networkidle"); md.wait_for_timeout(800)
@@ -134,7 +137,7 @@ with sync_playwright() as p:
     check("Pay wages button enabled for a worker with wages due", btn.count() == 1 and btn.is_enabled(), str(btn.count()))
     btn.click(timeout=5000); md.wait_for_timeout(800)
     dlg = md.locator("[role=dialog]").last
-    amt = dlg.locator("label", has_text="Amount").locator("input").input_value()
+    amt = dlg.locator("label", has_text="Cash paid now").locator("input").input_value()
     check("Pay wages form opens with the balance filled", amt.replace(",", "") in ("800", "800.00"), amt)
     site_val = dlg.locator("label", has_text="Site / project").locator("select").input_value()
     check("Pay wages site defaults to the latest attendance site", site_val == same, site_val)
