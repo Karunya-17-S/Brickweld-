@@ -177,7 +177,7 @@ with sync_playwright() as p:
     print("\nAllowance goes to the worker's site (P&L bug)")
     acc.goto(BASE + "/attendance?view=wages"); acc.wait_for_load_state("networkidle")
     row = acc.locator("tbody tr").first; wname = row.locator("td").first.locator("div").first.inner_text()
-    row.locator("button.link").first.click()
+    row.locator("button.link").nth(1).click()   # [0] = days to pay, [1] = allowance
     d = dialog(acc); field(d, "Amount").fill("100"); d.get_by_role("button", name="Add").click(); acc.wait_for_timeout(700)
     check("Allowance saved with the worker's site, not blank", sql(f"SELECT count(*) FROM wage_adjustments w JOIN employees e ON e.id=w.employee_id WHERE e.name='{wname}' AND w.amount=100 AND w.project_id IS NOT NULL AND w.deleted_at IS NULL") >= "1")
     check("No allowance left without a site", sql("SELECT count(*) FROM wage_adjustments WHERE project_id IS NULL AND deleted_at IS NULL") == "0")
@@ -236,7 +236,7 @@ with sync_playwright() as p:
     print("\nTeam wage payment = one cash book line")
     acc.goto(BASE + "/attendance?view=wages"); acc.wait_for_load_state("networkidle")
     acc.wait_for_timeout(600)
-    acc.get_by_role("button", name=re.compile(r"^Pay wages")).click(); d = dialog(acc)
+    acc.get_by_role("button", name=re.compile(r"^Settle this week")).click(); d = dialog(acc)
     pick(field(d, "Paid from"), "Petty")
     nworkers = d.locator("tbody tr").count()
     d.get_by_role("button", name=re.compile(r"^Pay ₹")).click(); acc.wait_for_timeout(1200)

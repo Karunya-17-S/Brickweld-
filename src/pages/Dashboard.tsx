@@ -46,7 +46,7 @@ export function DashboardPage() {
 
 function MdDashboard({ d, periodLabel }: { d: Row; periodLabel: string }) {
   const nav = useNavigate();
-  const payTotal = n(d.payables.supplier) + n(d.payables.contractor) + n(d.labour.due);
+  const payTotal = n(d.payables.supplier) + n(d.payables.contractor) + n(d.labour.due) + n(d.labour.salary_due);
   return (
     <div className="space-y-5 p-6">
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
@@ -71,7 +71,7 @@ function MdDashboard({ d, periodLabel }: { d: Row; periodLabel: string }) {
         {d.projects.length === 0 ? <Empty title="No running projects" hint="Create a project to start tracking its money." /> : (
           <div className="overflow-x-auto">
             <table className="w-full">
-              <thead><tr>{["Project", "Contract", "Received", "To receive", "Material", "Contractor", "Labour", "Other", "Total cost", "Profit", "Progress"].map((h, i) =>
+              <thead><tr>{["Project", "Contract", "Received", "To receive", "Material", "Contractor", "Labour", "Other", "Total cost (excl. GST)", "Profit", "Progress"].map((h, i) =>
                 <th key={h} className={cx("th", i > 0 && i < 10 && "text-right")}>{h}</th>)}</tr></thead>
               <tbody>
                 {d.projects.map((p: Row) => (
@@ -97,6 +97,7 @@ function MdDashboard({ d, periodLabel }: { d: Row; periodLabel: string }) {
             <Line label="Suppliers (materials)" v={d.payables.supplier} onClick={() => nav("/accounts?tab=payables")} />
             <Line label="Contractors" v={d.payables.contractor} onClick={() => nav("/contractors?tab=balances")} />
             <Line label="Labour wages due" v={d.labour.due} sub={`${d.labour.workers_due} workers`} onClick={() => nav("/attendance?view=wages")} />
+            {n(d.labour.salary_due) > 0 && <Line label="Office salary due" v={d.labour.salary_due} sub="Monthly salaried staff" onClick={() => nav("/attendance?view=salary")} />}
             <Line label="Retention held" v={d.payables.retention} sub="Payable after defect period" />
             <Line label="Advances given (to adjust)" v={n(d.payables.advances_given) + n(d.labour.advance_outstanding)} sub="Suppliers, contractors & labour" />
           </div>

@@ -228,7 +228,7 @@ function Company() {
           </div>
           <div className="rounded-md bg-slate-50 px-3 py-2 text-xs text-ink-600">With these rules: 9→6 ({9}h) = 1 day · 6→6 (12h) = 1.5 days · 9→1 (4h) = ½ day. Changing rules only affects entries saved after the change.</div>
           <div className="grid grid-cols-2 gap-3">
-            <Field label="Monthly salary ÷ days" hint="Per-day rate for monthly staff"><Input disabled={!fin} type="number" value={f.monthly_divisor ?? ""} onChange={e => setF({ ...f, monthly_divisor: e.target.value })} /></Field>
+
             <Field label="Low petty cash alert below" hint={`Currently ${inr(f.low_petty_cash_alert)}`}><Input disabled={!fin} type="number" value={f.low_petty_cash_alert ?? ""} onChange={e => setF({ ...f, low_petty_cash_alert: e.target.value })} /></Field>
           </div>
         </div>

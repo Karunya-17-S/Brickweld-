@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { Landmark, Wallet, Plus, ArrowLeftRight, Pencil } from "lucide-react";
+import { Landmark, Wallet, Plus, ArrowLeftRight, Pencil, Printer, Upload } from "lucide-react";
 import { useList, useAction, rpc, insertRow, type Row } from "@/lib/data";
 import { useAuth } from "@/lib/auth";
 import { inr, n, qty, fmtDate, fmtDateTime, todayISO, monthStart, CATEGORY_LABEL, MODE_LABEL, titleCase } from "@/lib/format";
@@ -12,6 +12,9 @@ import { quickEditable } from "@/components/forms/money";
 import { BillsTable } from "./Projects";
 import { groupWageBatches } from "@/lib/batches";
 import { GstLines, GstTypeSelect, type GstType } from "@/components/gst";
+import { printBill } from "@/lib/printDoc";
+import { ImportDialog } from "@/components/ImportDialog";
+import { useCompany } from "@/components/forms/sales";
 
 type Tab = "overview" | "transactions" | "payables" | "bills" | "receivables" | "expenses" | "capital" | "cash";
 
@@ -20,12 +23,15 @@ export function AccountsPage() {
   const tab = (sp.get("tab") as Tab) || "overview";
   const { openForm } = useForms();
   const set = (t: Tab) => setSp({ tab: t });
+  const [imp, setImp] = useState(false);
   return (
     <div>
+      <ImportDialog kind="expenses" open={imp} onClose={() => setImp(false)} />
       <PageHeader title="Accounts & Cash" actions={<>
         <button className="btn-secondary" onClick={() => openForm("transfer")}><ArrowLeftRight className="h-4 w-4" /> Transfer</button>
         <button className="btn-secondary" onClick={() => openForm("receipt")}>Receive payment</button>
         <button className="btn-secondary" onClick={() => openForm("payment", { partyType: "supplier" })}>Pay supplier / contractor</button>
+        <button className="btn-secondary" onClick={() => setImp(true)}><Upload className="h-4 w-4" /> Import expenses</button>
         <button className="btn-primary" onClick={() => openForm("expense")}><Plus className="h-4 w-4" /> Expense</button>
       </>}>
         <Tabs value={tab} onChange={set} tabs={[
@@ -154,7 +160,7 @@ export function TxnDrawer({ txn, onClose }: { txn: Row | null; onClose: () => vo
 
 function BatchDrawer({ batch, onClose }: { batch: Row; onClose: () => void }) {
   const { role } = useAuth();
-  const [act, setAct] = useState<"void" | "delete" | null>(null);
+  const [act, setAct] = useState<"void" | "delete" | "close" | null>(null);
   const run = useAction((a: { action: string; reason?: string }) => rpc("batch_action", { p_batch: batch.batch_id, p_action: a.action, p_reason: a.reason ?? null }), "Payment updated");
   const lines = (batch.lines as Row[]) ?? [];
   const live = lines.filter(l => !l.is_void);
@@ -306,9 +312,9 @@ function Payables() {
   );
 }
 
-export function PartyTable({ rows, loading, onOpen }: { rows: Row[]; loading?: boolean; onOpen: (r: Row) => void }) {
+export function PartyTable({ rows, loading, onOpen, title }: { rows: Row[]; loading?: boolean; onOpen: (r: Row) => void; title?: string }) {
   return (
-    <DataTable rows={rows} loading={loading} onRowClick={onOpen} exportName="payables" defaultSort={{ key: "payables", desc: true }}
+    <DataTable rows={rows} loading={loading} onRowClick={onOpen} exportName={title ? title.toLowerCase().replace(/ /g, "_") : "payables"} printTitle={title ?? "Payables"} defaultSort={{ key: "payables", desc: true }}
       cols={[
         { key: "name", header: "Name", render: r => <span className="link font-medium">{r.name}</span> },
         { key: "type", header: "Type", render: r => <span className="capitalize">{r.type}</span> },
@@ -395,14 +401,22 @@ export function BillDrawer({ bill: given, onClose }: { bill: Row | null; onClose
   const allocs = useList("payment_allocations", { eq: { bill_id: bill?.id }, enabled: !!bill });
   const pays = useList("v_transactions", { select: "id,txn_no,txn_date,account_name,is_void", inList: { id: (allocs.data ?? []).map(a => a.transaction_id) }, enabled: !!allocs.data?.length });
   const history = useList("audit_log", { eq: { record_id: bill?.id }, order: [{ col: "at", asc: false }], enabled: !!bill });
-  const [act, setAct] = useState<"void" | "delete" | null>(null);
+  const [act, setAct] = useState<"void" | "delete" | "close" | null>(null);
   const voidA = useAction((r: string) => rpc("void_record", { p_table: "bills", p_id: bill!.id, p_reason: r }), "Bill voided");
   const unvoid = useAction(() => rpc("unvoid_record", { p_table: "bills", p_id: bill!.id }), "Bill restored");
   const delA = useAction((r: string) => rpc("soft_delete", { p_table: "bills", p_id: bill!.id, p_reason: r }), "Bill deleted");
+  const [ro, setRo] = useState<Row | null>(null);
+  const company = useCompany().data?.[0];
+  const partyRow = useList("parties", { select: "id,name,address,gstin", eq: { id: bill?.party_id }, enabled: !!bill?.party_id }).data?.[0];
+  const printIt = () => bill && printBill({ company, bill: { ...bill, gst_type: gstType }, items: items.data ?? [], party: partyRow,
+    payments: (allocs.data ?? []).map(a => ({ ...((pays.data ?? []).find(x => x.id === a.transaction_id) ?? {}), amount: a.amount } as Row)).filter(p => p.txn_no && !p.is_void) });
+  const saveRo = useAction(() => rpc("set_bill_round_off", { p_bill: bill!.id, p_amount: ro!.auto ? null : n(ro!.amount), p_note: ro!.note || null }), "Round off updated");
+  const closeRo = useAction((r: string) => rpc("close_bill_round_off", { p_bill: bill!.id, p_reason: r }), "Bill closed with round-off");
   if (!bill) return null;
   return (
     <Drawer open onClose={onClose} width="max-w-4xl" title={<span>{bill.bill_no} <StatusBadge status={bill.status} /></span>} subtitle={`${bill.party_name} · ${bill.project_name} · ${fmtDate(bill.bill_date)}`}
       actions={bill.is_void ? <button className="btn-secondary py-1.5" onClick={() => unvoid.mutate(undefined, { onSuccess: onClose })}>Un-void</button> : <>
+        <button className="btn-secondary py-1.5" disabled={loadingFull || items.isLoading} onClick={printIt}><Printer className="h-4 w-4" /> Print</button>
         {n(bill.balance) > 0 && <button className="btn-primary py-1.5" onClick={() => { onClose(); openForm("payment", { partyType: bill.bill_type, partyId: bill.party_id, billId: bill.id }); }}>Pay {inr(bill.balance)}</button>}
         {!bill.grn_id && <button className="btn-secondary py-1.5" onClick={() => { onClose(); openForm("bill", { initial: bill }); }}><Pencil className="h-4 w-4" /> Edit</button>}
         <button className="btn-secondary py-1.5" onClick={() => setAct("void")}>Void</button>
@@ -428,9 +442,14 @@ export function BillDrawer({ bill: given, onClose }: { bill: Row | null; onClose
             <GstLines tax={n(bill.tax_amount)} type={gstType} />
             {n(bill.retention) > 0 && <div className="flex justify-between"><span className="text-ink-500">Retention</span><span className="tabular-nums">− {inr(bill.retention)}</span></div>}
             {n(bill.other_deductions) > 0 && <div className="flex justify-between"><span className="text-ink-500">Deductions</span><span className="tabular-nums">− {inr(bill.other_deductions)}</span></div>}
+            <div className="flex items-center justify-between" data-testid="bill-round-off"><span className="text-ink-500" title={bill.round_off_note ?? undefined}>Round off{bill.round_off_note ? " *" : ""}</span>
+              <span className="flex items-center gap-2 tabular-nums">{!bill.is_void && <button className="link no-print text-xs" onClick={() => setRo({ amount: String(n(bill.round_off)), note: "" })}>change</button>}{inr(bill.round_off)}</span></div>
             <div className="flex justify-between border-t border-slate-200 pt-1 font-semibold"><span>Net payable</span><span className="tabular-nums">{inr(bill.total)}</span></div>
             <div className="flex justify-between text-emerald-700"><span>Paid</span><span className="tabular-nums">{inr(bill.paid)}</span></div>
             <div className="flex justify-between font-semibold"><span>Balance due</span><span className="tabular-nums">{inr(bill.balance)}</span></div>
+            {!bill.is_void && n(bill.paid) > 0 && Math.abs(n(bill.balance)) >= 0.005 && Math.abs(n(bill.balance)) <= 10 && (
+              <button className="btn-secondary mt-2 w-full py-1 text-xs" onClick={() => setAct("close")}>Close {inr(bill.balance)} with round-off</button>)}
+            {bill.round_off_note && <div className="pt-1 text-[11px] text-ink-400">* {bill.round_off_note}</div>}
           </div>
         </div>
         </>}
@@ -446,6 +465,17 @@ export function BillDrawer({ bill: given, onClose }: { bill: Row | null; onClose
         busy={voidA.isPending} onConfirm={r => voidA.mutate(r, { onSuccess: () => { setAct(null); onClose(); } })} />
       <ReasonDialog open={act === "delete"} onClose={() => setAct(null)} title="Delete bill" message={<>Delete {bill.bill_no}?{role !== "md" && " The MD will be notified."}</>}
         busy={delA.isPending} onConfirm={r => delA.mutate(r, { onSuccess: () => { setAct(null); onClose(); } })} />
+      <ReasonDialog open={act === "close"} onClose={() => setAct(null)} title="Close with round-off" confirmLabel="Close bill"
+        message={<>The {inr(bill.balance)} left open is added to the round-off line, so the bill shows as paid. Taxable value and GST do not change. This is recorded in the audit log{role !== "md" ? " and the MD is notified" : ""}.</>}
+        busy={closeRo.isPending} onConfirm={r => closeRo.mutate(r, { onSuccess: () => setAct(null) })} />
+      <Modal open={!!ro} onClose={() => setRo(null)} width="max-w-sm" title="Round off"
+        footer={<><button className="btn-secondary" onClick={() => setRo(null)}>Cancel</button><button className="btn-primary" disabled={saveRo.isPending || (!ro?.auto && Math.abs(n(ro?.amount)) > 10)} onClick={() => saveRo.mutate(undefined, { onSuccess: () => setRo(null) })}>Save</button></>}>
+        <div className="space-y-3 text-sm">
+          <label className="flex items-center gap-2"><input type="checkbox" checked={!!ro?.auto} onChange={e => setRo({ ...ro, auto: e.target.checked })} /> Round to the whole rupee</label>
+          {!ro?.auto && <Field label="Round off (₹, + or −)" hint="At most ₹10 either way. Only the payable changes; taxable value and GST stay as billed."><MoneyInput aria-label="Round off amount" value={ro?.amount ?? ""} onChange={v => setRo({ ...ro, amount: v })} /></Field>}
+          <Field label="Note"><Input value={ro?.note ?? ""} onChange={e => setRo({ ...ro, note: e.target.value })} placeholder="e.g. supplier rounded down" /></Field>
+        </div>
+      </Modal>
     </Drawer>
   );
 }

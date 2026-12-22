@@ -126,7 +126,7 @@ function CBills({ project, contractor }: { project: string; contractor: string }
   return (
     <div>
       <div className="px-6 pt-3"><Select className="w-44 py-1.5" value={status} onChange={e => setStatus(e.target.value)}><option value="open">Unpaid & partial</option><option value="overdue">Overdue</option><option value="paid">Paid</option><option value="void">Void</option><option value="all">All</option></Select></div>
-      <BillsTable rows={rows} loading={list.isLoading} onOpen={setOpen} />
+      <BillsTable title="Contractor bills" rows={rows} loading={list.isLoading} onOpen={setOpen} />
       <BillDrawer bill={open} onClose={() => setOpen(null)} />
     </div>
   );
@@ -153,7 +153,7 @@ function CBalances() {
   const list = useList("v_party_balances", { eq: { type: "contractor" }, order: [{ col: "name" }] });
   const [id, setId] = useState<string | null>(null);
   return <>
-    <PartyTable rows={list.data ?? []} loading={list.isLoading} onOpen={r => setId(r.id)} />
+    <PartyTable title="Contractor balances" rows={list.data ?? []} loading={list.isLoading} onOpen={r => setId(r.id)} />
     <PartyDrawer partyId={id} onClose={() => setId(null)} />
   </>;
 }

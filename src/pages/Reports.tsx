@@ -13,7 +13,7 @@ import { groupWageBatches } from "@/lib/batches";
 import { useBrand } from "@/components/Layout";
 import { stateLabel, STATUS_LABEL, statementLines, r2 } from "@/lib/sales";
 
-type Key = "sales_customer" | "sales_item" | "sales_register" | "payments_rcvd" | "cust_balances" | "ar_ageing" | "cust_statement" | "gst" | "pnl" | "daybook" | "account" | "payables" | "receivables" | "wages" | "purchases" | "contractor" | "party" | "expenses" | "attendance" | "materials" | "advances";
+type Key = "sales_customer" | "sales_item" | "sales_register" | "payments_rcvd" | "cust_balances" | "ar_ageing" | "cust_statement" | "gst" | "pnl" | "daybook" | "account" | "payables" | "receivables" | "wages" | "purchases" | "contractor" | "party" | "expenses" | "attendance" | "materials" | "advances" | "salary";
 interface Def { key: Key; label: string; icon: ReactNode; fin: boolean; group: string }
 const REPORTS: Def[] = [
   { key: "pnl", label: "Profit & loss by project", icon: <BarChart3 className="h-4 w-4" />, fin: true, group: "Business" },
@@ -34,6 +34,7 @@ const REPORTS: Def[] = [
   { key: "purchases", label: "Purchase register", icon: <ShoppingCart className="h-4 w-4" />, fin: true, group: "Suppliers & contractors" },
   { key: "contractor", label: "Contractor work orders", icon: <HardHat className="h-4 w-4" />, fin: true, group: "Suppliers & contractors" },
   { key: "wages", label: "Wage register", icon: <Users className="h-4 w-4" />, fin: true, group: "Labour" },
+  { key: "salary", label: "Salary register (office staff)", icon: <Wallet className="h-4 w-4" />, fin: true, group: "Labour" },
   { key: "advances", label: "Wage advances", icon: <Wallet className="h-4 w-4" />, fin: true, group: "Labour" },
   { key: "attendance", label: "Attendance summary", icon: <CalendarDays className="h-4 w-4" />, fin: false, group: "Labour" },
   { key: "materials", label: "Materials received", icon: <Package className="h-4 w-4" />, fin: false, group: "Site" },
@@ -151,6 +152,7 @@ export function ReportsPage() {
               {key === "wages" && <WageRegister {...props} />}
               {key === "attendance" && <AttendanceSummary {...props} />}
               {key === "advances" && <AdvancesR {...props} />}
+              {key === "salary" && <SalaryRegister {...props} />}
               {key === "materials" && <MaterialsR {...props} />}
             </div>
           </div>
@@ -216,10 +218,12 @@ function PnL({ from, to, basis, gstMode: gm, setCsv }: P) {
   const bills = useList("v_bill_balances", { select: "id,bill_type,project_id,subtotal,tax_amount,total,retention,other_deductions,is_void,bill_date,balance", gte: { bill_date: from }, lte: { bill_date: to } });
   const wages = useList("v_wage_lines", { select: "id,project_id,wage,day_value,work_date", gte: { work_date: from }, lte: { work_date: to } });
   const adj = useList("wage_adjustments", { select: "id,project_id,kind,amount,adj_date", gte: { adj_date: from }, lte: { adj_date: to } });
+  // office salaries: the month's slip (full salary − deductions), counted in the month it is for
+  const slips = useList("salary_slips", { select: "id,project_id,month,net", gte: { month: from }, lte: { month: to }, order: [{ col: "month" }] });
   // advances are tracked on their own: each advance with what is recovered from wages and what is still outstanding
   const adv = useList("v_advances", { select: "advance_id,advance_source,employee_id,project_id,adv_date,amount,recovered,outstanding", order: [{ col: "adv_date" }] });
   const setoffs = useList("v_advance_setoffs", { select: "id,project_id,setoff_date,amount", gte: { setoff_date: from }, lte: { setoff_date: to }, order: [{ col: "setoff_date" }] });
-  const loading = [tx, bills, wages, adj, projects, adv, setoffs, sales, rcpts, expTax].some(q => q.isLoading && q.fetchStatus !== "idle");
+  const loading = [tx, bills, wages, adj, slips, projects, adv, setoffs, sales, rcpts, expTax].some(q => q.isLoading && q.fetchStatus !== "idle");
   const rows = useMemo(() => {
     const taxOf = new Map<string, number>();
     for (const i of expTax.data ?? []) taxOf.set(i.transaction_id, (taxOf.get(i.transaction_id) ?? 0) + n(i.tax));
@@ -232,12 +236,13 @@ function PnL({ from, to, basis, gstMode: gm, setCsv }: P) {
     // costs on accrual: gross bill value (retention is still a cost, just paid later)
     for (const b of bills.data ?? []) { if (b.is_void) continue; const r = get(b.project_id); const v = n(b.subtotal) + (gstMode === "excl" ? 0 : n(b.tax_amount)) - n(b.other_deductions); if (b.bill_type === "supplier") r.material += v; else r.contractor += v; }
     for (const w of wages.data ?? []) { const r = get(w.project_id); r.wages = n(r.wages) + n(w.wage); r.labour += n(w.wage); }
+    for (const sl of slips.data ?? []) { const r = get(sl.project_id); r.salary = n(r.salary) + n(sl.net); r.wages = n(r.wages) + n(sl.net); r.labour += n(sl.net); }
     // transport allowance etc. (less deductions): its own column, still part of labour cost
     for (const a of adj.data ?? []) { const r = get(a.project_id); const v = a.kind === "allowance" ? n(a.amount) : -n(a.amount); r.allow = n(r.allow) + v; r.labour += v; }
     return [...m.values()].map(r => ({ ...r, cost: r.material + r.contractor + r.labour + r.expense, profit: r.income - (r.material + r.contractor + r.labour + r.expense) } as Row))
       .filter(r => r.income || r.material || r.contractor || r.labour || r.expense)
       .sort((a, b) => (a.kind === "office" ? 1 : 0) - (b.kind === "office" ? 1 : 0) || b.income - a.income);
-  }, [tx.data, bills.data, wages.data, adj.data, projects.data, fin.data, sales.data, rcpts.data, expTax.data, basis, gstMode]);
+  }, [tx.data, bills.data, wages.data, adj.data, slips.data, projects.data, fin.data, sales.data, rcpts.data, expTax.data, basis, gstMode]);
   if (loading) return <Loading />;
   const sites = rows.filter(r => r.kind !== "office");
   const office = rows.filter(r => r.kind === "office");
@@ -258,7 +263,7 @@ function PnL({ from, to, basis, gstMode: gm, setCsv }: P) {
   const pname = (id: string) => id === "opening" ? "Opening advances (before the app)" : id === "none" ? "No site recorded (older entries)" : (projects.data ?? []).find(x => x.id === id)?.name ?? "Removed site";
   const advMemo = [...advBySite.entries()].filter(([, c]) => c.given > 0.009 || c.rec > 0.009 || c.open > 0.009).sort((a, b) => b[1].open - a[1].open);
   // head office & overhead, part by part
-  const hoParts: [string, number][] = [["Labour (wages)", sum(office, "wages")], ["Transport & allowances", sum(office, "allow")], ["Other expenses", sum(office, "expense")],
+  const hoParts: [string, number][] = [["Office salaries (salary slips)", sum(office, "salary")], ["Labour (wages)", sum(office, "wages") - sum(office, "salary")], ["Transport & allowances", sum(office, "allow")], ["Other expenses", sum(office, "expense")],
     ["Material", sum(office, "material")], ["Contractors", sum(office, "contractor")], [basis === "invoiced" ? "Less: income (sales / other income not linked to a site)" : "Less: money received not linked to a site", -sum(office, "income")]];
   const noSiteSales = basis === "invoiced" ? (sales.data ?? []).filter(d => !d.is_void && d.status !== "draft" && !d.project_id) : [];
   const noSiteAmt = noSiteSales.reduce((t, d) => t + (gstMode === "excl" ? n(d.subtotal) + n(d.adjustment) : n(d.total)), 0);
@@ -510,8 +515,9 @@ function Purchases({ from, to, project, detail, setCsv }: P) {
           { h: "GSTIN", v: r => r.gstin || "not entered", cls: r => r.gstin ? undefined : "text-amber-600" }, { h: "Project", v: r => r.project_code }, { h: "GST rate", v: r => r.rateText },
           { h: "Taxable @GST", v: r => r.taxable_gst, money: true, total: true }, { h: "Non-GST", v: r => r.non_gst, money: true, total: true },
           { h: "CGST", v: r => r.cgst, money: true, total: true }, { h: "SGST", v: r => r.sgst, money: true, total: true }, { h: "IGST", v: r => r.igst, money: true, total: true },
+          { h: "Round off", v: r => n(r.round_off), money: true, total: true },
           { h: "Total", v: r => r.total, money: true, total: true, bold: true }, { h: "Paid", v: r => r.paid, money: true, total: true }, { h: "Balance", v: r => r.balance, money: true, total: true }]} />
-      <div className="px-6 py-3 text-xs text-ink-500">"GST rate" shows CGST + SGST for within-state bills and IGST for other-state bills. "Non-GST" is the part of a bill with 0% GST (e.g. transport), so GST is worked on "Taxable @GST" only. Choose "Item lines (HSN)" for each item with its HSN.</div>
+      <div className="px-6 py-3 text-xs text-ink-500">"Round off" changes only the amount payable — taxable value and GST (input credit) are as the supplier billed. "GST rate" shows CGST + SGST for within-state bills and IGST for other-state bills. "Non-GST" is the part of a bill with 0% GST (e.g. transport), so GST is worked on "Taxable @GST" only. Choose "Item lines (HSN)" for each item with its HSN.</div>
     </div>
   );
 }
@@ -750,7 +756,7 @@ function WageRegister({ from, to, project, team, setCsv }: P) {
   const opens = useList("employee_openings", { select: "employee_id,opening_balance,opening_advance,opening_date", order: [{ col: "employee_id" }] });
   const recs = useList("v_advance_setoffs", { select: "id,employee_id,setoff_date,amount", lte: { setoff_date: to }, order: [{ col: "setoff_date" }] });
   const siteName = (id: string) => { const p = (projects.data ?? []).find(p => p.id === id); return p ? (p.name || p.code) : "?"; };
-  const rows = useMemo(() => (emps.data ?? []).filter(e => !team || e.team_id === team).map(e => {
+  const rows = useMemo(() => (emps.data ?? []).filter(e => e.wage_type !== "monthly" && (!team || e.team_id === team)).map(e => {
     const L = (lines.data ?? []).filter(x => x.employee_id === e.id), A = (adj.data ?? []).filter(x => x.employee_id === e.id), T = (tx.data ?? []).filter(x => x.employee_id === e.id && !x.is_void);
     const inP = (d: string) => d >= from && d <= to;
     const sgn = (a: Row) => a.kind === "allowance" ? n(a.amount) : -n(a.amount);
@@ -787,6 +793,28 @@ function WageRegister({ from, to, project, team, setCsv }: P) {
       <div className="px-6 py-3 text-xs text-ink-500">Closing balance = opening balance + earned (all sites) + allowances − deductions − advances − paid. A minus balance means the worker has taken more than earned. Opening balance carries earlier months and the worker's own opening balance, so this period is never mixed with them. "Advance to recover" is the advance not yet set off against wages on the To date — it is already inside the closing balance, shown on its own so it is never lost.{project ? " Days and earnings are for the chosen site; balances are for the whole worker, because a worker is paid as one person." : ""}</div>
     </div>
   );
+}
+
+function SalaryRegister({ from, to, team, setCsv }: P) {
+  const m0 = from.slice(0, 7) + "-01";
+  const slips = useList("salary_slips", { select: "id,employee_id,month,monthly_salary,days_in_month,days_paid,deductions,deduction_note,net,source", gte: { month: m0 }, lte: { month: to }, order: [{ col: "month" }] });
+  const pays = useList("v_transactions", { select: "id,employee_id,amount,is_void,txn_date", eq: { category: "salary_payment" }, gte: { txn_date: m0 }, lte: { txn_date: to }, order: [{ col: "txn_date" }] });
+  const bal = useList("v_labour_balances", { select: "employee_id,balance", eq: { wage_type: "monthly" }, order: [{ col: "employee_id" }] });
+  const emps = useEmployees();
+  const rows = useMemo(() => (slips.data ?? []).map(sl => {
+    const e = (emps.data ?? []).find(x => x.id === sl.employee_id);
+    const mk = String(sl.month).slice(0, 7);
+    const paid = (pays.data ?? []).filter(t => !t.is_void && t.employee_id === sl.employee_id && String(t.txn_date).slice(0, 7) === mk).reduce((t, x) => t + n(x.amount), 0);
+    return { ...sl, name: e?.name ?? "", code: e?.code ?? "", team_id: e?.team_id, paid, owed: n((bal.data ?? []).find(b => b.employee_id === sl.employee_id)?.balance) } as Row;
+  }).filter(r => !team || r.team_id === team), [slips.data, pays.data, bal.data, emps.data, team]);
+  if (slips.isLoading || pays.isLoading || emps.isLoading) return <Loading />;
+  return <div><RTable rows={rows} setCsv={setCsv} empty="No salary slips in this period"
+    cols={[{ h: "Month", v: r => fmtDate(r.month).replace(/^\d+ /, "") }, { h: "Code", v: r => r.code }, { h: "Staff", v: r => r.name, bold: true },
+      { h: "Monthly salary", v: r => n(r.monthly_salary), money: true, total: true }, { h: "Days paid", v: r => `${qty(r.days_paid)} / ${r.days_in_month}` },
+      { h: "Deductions", v: r => n(r.deductions), money: true, total: true }, { h: "Deduction for", v: r => r.deduction_note ?? "" },
+      { h: "Net salary", v: r => n(r.net), money: true, total: true, bold: true }, { h: "Paid in month", v: r => n(r.paid), money: true, total: true },
+      { h: "Slip", v: r => r.source === "attendance" ? "Carried from attendance" : "Salary slip" }]} />
+    <div className="px-6 py-3 text-xs text-ink-500">Office staff are paid the full monthly salary less any deductions. "Carried from attendance" rows are the pay worked out from attendance before salary slips started. Paid in month = Salary payments dated in that month. The cost is in the P&L under head office.</div></div>;
 }
 
 function AdvancesR({ team, detail, setCsv }: P) {

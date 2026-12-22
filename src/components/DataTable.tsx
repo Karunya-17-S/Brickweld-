@@ -1,10 +1,11 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { ArrowDown, ArrowUp, Download, Search } from "lucide-react";
+import { ArrowDown, ArrowUp, Download, Printer, Search } from "lucide-react";
 import { cx, Empty, Loading, ErrorBox } from "./ui";
-import { inr, n } from "@/lib/format";
+import { inr, n, fmtDate } from "@/lib/format";
 import { natural } from "@/lib/sort";
 import { downloadCsv } from "@/lib/csv";
-import type { Row } from "@/lib/data";
+import { useList, type Row } from "@/lib/data";
+import { printList } from "@/lib/printDoc";
 
 /** Columns whose values are short and should never wrap (dates, document numbers, codes). */
 const NOWRAP = /(date|_no|^no$|code|^at$|phone|status|mode|amount|total|balance)/;
@@ -40,10 +41,15 @@ interface Props<T> {
   rowClass?: (r: T) => string | undefined;
   toolbar?: ReactNode;
   dense?: boolean;
+  /** heading on the printed page (default: from exportName) */
+  printTitle?: string;
+  /** e.g. "1 Dec 2026 – 22 Dec 2026" or "As on 22 Dec 2026 · Site: Shed" (default: as on today) */
+  printSubtitle?: string;
 }
 
 export function DataTable<T extends Row>({ rows, cols, loading, error, onRowClick, rowKey, search = true, searchPlaceholder = "Search…",
-  exportName, emptyTitle = "Nothing here yet", emptyHint, emptyAction, defaultSort, rowClass, toolbar, dense }: Props<T>) {
+  exportName, emptyTitle = "Nothing here yet", emptyHint, emptyAction, defaultSort, rowClass, toolbar, dense, printTitle, printSubtitle }: Props<T>) {
+  const company = useList("company_settings", { order: [{ col: "id" }], enabled: !!exportName });
   const [q, setQ] = useState("");
   const [sort, setSort] = useState(defaultSort ?? null);
 
@@ -83,6 +89,20 @@ export function DataTable<T extends Row>({ rows, cols, loading, error, onRowClic
       filtered.map(r => cs.map(c => { const v = valueOf(c, r); return v ?? ""; })));
   }
 
+  function printTable() {
+    const cs = cols.filter(c => c.csv !== false && !c.hideOnPrint);
+    const title = printTitle ?? (exportName ?? "List").replace(/_/g, " ").replace(/^\w/, ch => ch.toUpperCase());
+    printList({ company: company.data?.[0], title, subtitle: [printSubtitle, q.trim() ? `Search: “${q.trim()}”` : ""].filter(Boolean).join(" · ") || undefined,
+      cols: cs.map(c => ({ header: typeof c.header === "string" ? c.header : c.key, money: c.money, total: c.total, align: c.align === "right" ? "right" : undefined })),
+      rows: filtered.map(r => cs.map(c => {
+        const v = valueOf(c, r);
+        if (v == null || v === "") return "";
+        if (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v)) return fmtDate(v);           // dates as on screen
+        if (typeof v === "string" && /status|type|mode/.test(c.key) && /^[a-z_]+$/.test(v)) return v.replace(/_/g, " ");
+        return v as string | number;
+      })) });
+  }
+
   const pad = dense ? "py-2" : "";
   return (
     <div className="bg-white">
@@ -98,6 +118,9 @@ export function DataTable<T extends Row>({ rows, cols, loading, error, onRowClic
             {toolbar}
             {exportName && (rows?.length ?? 0) > 0 && (
               <button className="btn-ghost py-1.5" onClick={exportCsv} title="Download for Excel"><Download className="h-4 w-4" /> Export</button>
+            )}
+            {exportName && (rows?.length ?? 0) > 0 && (
+              <button className="btn-ghost py-1.5" onClick={printTable} title="Print, or choose “Save as PDF” in the print window"><Printer className="h-4 w-4" /> Print / PDF</button>
             )}
           </div>
         </div>

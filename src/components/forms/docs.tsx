@@ -303,7 +303,7 @@ export function BillGrnForm({ open, onClose, grn }: Base & { grn: Row | null }) 
             ))}
           </tbody>
         </table>
-        <div className="text-right text-sm">Bill total: <b>{inr(total)}</b></div>
+        <div className="text-right text-sm">Bill total: <b>{inr(total)}</b>{Math.abs(Math.round(total) - total) >= 0.005 && <span className="text-ink-500"> · payable rounded to {inr(Math.round(total))} (round off {inr(Math.round(total) - total)}; change it on the bill if the supplier rounded differently)</span>}</div>
         <div className="grid grid-cols-3 gap-4">
           <Field label="Bill date"><Input type="date" value={h.bill_date ?? ""} onChange={e => setH({ ...h, bill_date: e.target.value })} /></Field>
           <Field label="Due date"><Input type="date" value={h.due_date ?? ""} onChange={e => setH({ ...h, due_date: e.target.value })} /></Field>
@@ -335,10 +335,11 @@ export function BillForm({ open, onClose, initial, billType = "contractor", work
   useEffect(() => {
     if (!open) return;
     if (initial?.id) {
-      setH({ ...initial, due_date: initial.due_date ?? "", vendor_ref: initial.vendor_ref ?? "", description: initial.description ?? "", other_deductions: String(initial.other_deductions ?? 0) });
+      setH({ ...initial, due_date: initial.due_date ?? "", vendor_ref: initial.vendor_ref ?? "", description: initial.description ?? "", other_deductions: String(initial.other_deductions ?? 0),
+        ro_auto: initial.round_off_auto !== false, round_off: initial.round_off_auto === false ? String(n(initial.round_off)) : "" });
       fetchAll("bill_items", { eq: { bill_id: initial.id }, order: [{ col: "sort_order" }] }).then(r => setItems(r.map(x => ({ ...x, qty: String(x.qty), rate: String(x.rate), gst_percent: String(x.gst_percent) }))));
     } else {
-      setH({ work_order_id: workOrderId ?? "", party_id: "", project_id: "", bill_date: todayISO(), due_date: addDays(todayISO(), 15), vendor_ref: "", description: "", other_deductions: "0" });
+      setH({ work_order_id: workOrderId ?? "", party_id: "", project_id: "", bill_date: todayISO(), due_date: addDays(todayISO(), 15), vendor_ref: "", description: "", other_deductions: "0", ro_auto: true, round_off: "" });
       setItems([{ description: "", unit: type === "contractor" ? "sqft" : "nos", qty: "", rate: "", gst_percent: "0" }]);
     }
   }, [open, initial, workOrderId, type]);
@@ -351,14 +352,19 @@ export function BillForm({ open, onClose, initial, billType = "contractor", work
   const sub = items.reduce((s, i) => s + n(i.qty) * n(i.rate), 0);
   const tax = items.reduce((s, i) => s + n(i.qty) * n(i.rate) * n(i.gst_percent) / 100, 0);
   const retention = wo ? Math.round((sub + tax) * n(wo.retention_percent)) / 100 : 0;
-  const net = sub + tax - retention - n(h.other_deductions);
+  const pre = Math.round((sub + tax - retention - n(h.other_deductions)) * 100) / 100;
+  // round off after tax: to the whole rupee by default, or what the supplier / bank actually rounded to (at most ₹10)
+  const ro = h.ro_auto !== false ? Math.round(Math.round(pre) * 100 - pre * 100) / 100 : n(h.round_off);
+  const roBad = h.ro_auto === false && Math.abs(n(h.round_off)) > 10;
+  const net = pre + ro;
   const prevBilled = (billedSoFar.data ?? []).filter(b => b.id !== initial?.id && !b.is_void).reduce((s, b) => s + n(b.subtotal) + n(b.tax_amount), 0);
   const save = useAction(() => rpc("save_bill_gst", {
     p_id: initial?.id ?? null,
-    p_header: { gst_type: gstType, bill_type: type, work_order_id: h.work_order_id || null, party_id: h.party_id || null, project_id: h.project_id || null, bill_date: h.bill_date, due_date: h.due_date || null, vendor_ref: h.vendor_ref || null, description: h.description || null, other_deductions: n(h.other_deductions) },
+    p_header: { gst_type: gstType, bill_type: type, work_order_id: h.work_order_id || null, party_id: h.party_id || null, project_id: h.project_id || null, bill_date: h.bill_date, due_date: h.due_date || null, vendor_ref: h.vendor_ref || null, description: h.description || null, other_deductions: n(h.other_deductions),
+      round_off: h.ro_auto !== false ? "" : String(n(h.round_off)) },
     p_items: items.filter(i => i.description && n(i.qty) > 0).map(i => ({ description: i.description, unit: i.unit, qty: n(i.qty), rate: n(i.rate), gst_percent: n(i.gst_percent) })),
   }), initial ? "Bill updated" : "Bill saved");
-  const ok = (type === "contractor" ? !!h.work_order_id : h.party_id && h.project_id) && items.some(i => i.description && n(i.qty) > 0) && net >= 0;
+  const ok = (type === "contractor" ? !!h.work_order_id : h.party_id && h.project_id) && items.some(i => i.description && n(i.qty) > 0) && net >= 0 && !roBad;
   const set = (i: number, k: string, v: string) => setItems(items.map((x, j) => j === i ? { ...x, [k]: v } : x));
   return (
     <Modal open={open} onClose={onClose} width="max-w-4xl" title={initial ? `Edit bill ${initial.bill_no}` : type === "contractor" ? "Contractor bill (measurement)" : "Supplier bill (no goods receipt)"} footer={<Footer onClose={onClose} busy={save.isPending} disabled={!ok} />}>
@@ -409,6 +415,12 @@ export function BillForm({ open, onClose, initial, billType = "contractor", work
               <div className="flex justify-between"><span className="text-ink-500">Gross</span><span className="tabular-nums">{inr(sub + tax)}</span></div>
               {wo && n(wo.retention_percent) > 0 && <div className="flex justify-between"><span className="text-ink-500">Retention {n(wo.retention_percent)}%</span><span className="tabular-nums">− {inr(retention)}</span></div>}
               <div className="flex items-center justify-between gap-2"><span className="text-ink-500">Other deductions</span><MoneyInput className="w-32 py-1" value={h.other_deductions ?? "0"} onChange={v => setH({ ...h, other_deductions: v })} /></div>
+              <div className="flex items-center justify-between gap-2">
+                <label className="flex items-center gap-1 text-ink-500"><input type="checkbox" checked={h.ro_auto !== false} onChange={e => setH({ ...h, ro_auto: e.target.checked, round_off: e.target.checked ? "" : String(ro) })} /> Round off</label>
+                {h.ro_auto !== false ? <span className="tabular-nums">{inr(ro)}</span>
+                  : <MoneyInput aria-label="Round off" className={`w-32 py-1 ${roBad ? "border-red-400" : ""}`} value={h.round_off ?? ""} onChange={v => setH({ ...h, round_off: v })} />}
+              </div>
+              <div className="text-[11px] text-ink-400">{h.ro_auto !== false ? "Rounded to the whole rupee. Untick to enter what the supplier / bank used (e.g. −0.77)." : roBad ? "At most ₹10 either way." : "Changes only the payable — taxable value and GST stay as billed."}</div>
               <div className={`flex justify-between border-t border-slate-200 pt-1 font-semibold ${net < 0 ? "text-red-600" : ""}`}><span>Net payable</span><span className="tabular-nums">{inr(net)}</span></div>
             </div>
           </div>

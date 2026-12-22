@@ -11,6 +11,7 @@ import { ProjectSelect, PartySelect, useProjects, useParties } from "@/component
 import { useForms } from "@/components/FormHost";
 import { BillDrawer, History, PartyTable, PartyDrawer, TxnDrawer } from "./Accounts";
 import { signBlock } from "@/lib/salesPrint";
+import { printGrn } from "@/lib/printDoc";
 import { useCompany } from "@/components/forms/sales";
 import { BillsTable } from "./Projects";
 import { GST_TYPE_LABEL, gstSplit, type GstType } from "@/components/gst";
@@ -99,7 +100,7 @@ function Indents({ project }: { project: string }) {
           { key: "req_no", header: "Indent", render: r => <span className="link">{r.req_no}</span> },
           { key: "req_date", header: "Date", render: r => fmtDate(r.req_date) },
           { key: "project", header: "Project", value: r => proj(r.project_id)?.name },
-          { key: "items", header: "Items", value: r => itemsOf(r.id).map(i => i.material_name).join(", "),
+          { key: "items", header: "Items", value: r => itemsOf(r.id).map(i => `${i.material_name} ${qty(i.qty)} ${i.unit}`).join(", "),
             render: r => <span className="text-ink-600">{itemsOf(r.id).map(i => `${i.material_name} ${qty(i.qty)} ${i.unit}`).join(" · ")}</span> },
           { key: "required_by", header: "Needed by", render: r => fmtDate(r.required_by) },
           ...(fin ? [{ key: "pos", header: "PO", value: (r: Row) => posOf(r.id).map(p => p.po_no).join(", ") }] : []),
@@ -302,7 +303,7 @@ function GRNs({ project }: { project: string }) {
           { key: "grn_date", header: "Date", render: r => fmtDate(r.grn_date) },
           { key: "supplier", header: "Supplier", value: r => party(r.supplier_id) },
           { key: "project", header: "Project", value: r => proj(r.project_id)?.name },
-          { key: "items", header: "Items", value: r => itemsOf(r.id).map(i => i.material_name).join(", "), render: r => <span className="text-ink-600">{itemsOf(r.id).map(i => `${i.material_name} ${qty(i.qty)} ${i.unit}`).join(" · ")}</span> },
+          { key: "items", header: "Items", value: r => itemsOf(r.id).map(i => `${i.material_name} ${qty(i.qty)} ${i.unit}`).join(", "), render: r => <span className="text-ink-600">{itemsOf(r.id).map(i => `${i.material_name} ${qty(i.qty)} ${i.unit}`).join(" · ")}</span> },
           { key: "challan_no", header: "Challan" },
           ...(fin ? [{ key: "bill", header: "Bill", value: (r: Row) => billOf(r.id)?.bill_no ?? "Not billed",
             render: (r: Row) => { const b = billOf(r.id); return b ? <span>{b.bill_no} <StatusBadge status={b.status} /></span> : <button className="btn-secondary px-2 py-1 text-xs" onClick={e => { e.stopPropagation(); openForm("billgrn", { grn: r }); }}><FileText className="h-3.5 w-3.5" /> Create bill</button>; } }] : []),
@@ -322,13 +323,18 @@ function GRNDrawer({ grn, bill, items, onClose }: { grn: Row | null; bill?: Row;
   const [del, setDel] = useState(false);
   const [bd, setBd] = useState<Row | null>(null);
   const delA = useAction((r: string) => rpc("soft_delete", { p_table: "goods_receipts", p_id: grn!.id, p_reason: r }), "Goods receipt deleted");
+  const company = useCompany().data?.[0];
+  const supplierRow = useList("parties", { select: "id,name,address,gstin", eq: { id: grn?.supplier_id }, enabled: !!grn?.supplier_id }).data?.[0];
   if (!grn) return null;
   return (
     <Drawer open onClose={onClose} title={grn.grn_no} subtitle={`${party(grn.supplier_id)} · ${proj(grn.project_id)?.name ?? ""} · ${fmtDate(grn.grn_date)}`}
-      actions={fin && <>
+      actions={<>
+        <button className="btn-secondary py-1.5" onClick={() => printGrn({ company, grn: { ...grn, po_no: po?.po_no }, items, supplier: supplierRow, project: proj(grn.project_id), bill })}><Printer className="h-4 w-4" /> Print</button>
+        {fin && <>
         {!bill && <button className="btn-primary py-1.5" onClick={() => { onClose(); openForm("billgrn", { grn }); }}>Create bill</button>}
         {bill && <button className="btn-secondary py-1.5" onClick={() => setBd(bill)}>Open bill {bill.bill_no}</button>}
         <button className="btn-ghost py-1.5 text-red-600" onClick={() => setDel(true)}>Delete</button>
+        </>}
       </>}>
       <div className="space-y-5 p-6">
         <KV items={[["Against PO", po?.po_no ?? (grn.po_id ? "PO" : "Direct purchase")], ["Challan", grn.challan_no], ["Vehicle", grn.vehicle_no], ["Notes", grn.notes]]} />
@@ -393,7 +399,7 @@ function SupplierBills({ project, supplier }: { project: string; supplier: strin
         <Select className="w-44 py-1.5" value={status} onChange={e => setStatus(e.target.value)}><option value="open">Unpaid & partial</option><option value="overdue">Overdue</option><option value="paid">Paid</option><option value="void">Void</option><option value="all">All</option></Select>
         <span className="text-sm text-ink-600">Balance due on these bills: <b className="tabular-nums">{inr(due)}</b></span>
       </div>
-      <BillsTable rows={rows} loading={list.isLoading} onOpen={setOpen} />
+      <BillsTable title="Supplier bills" rows={rows} loading={list.isLoading} onOpen={setOpen} />
       <BillDrawer bill={open} onClose={() => setOpen(null)} />
     </div>
   );
@@ -420,7 +426,7 @@ function SupplierBalances() {
   const list = useList("v_party_balances", { eq: { type: "supplier" }, order: [{ col: "name" }] });
   const [id, setId] = useState<string | null>(null);
   return <>
-    <PartyTable rows={list.data ?? []} loading={list.isLoading} onOpen={r => setId(r.id)} />
+    <PartyTable title="Supplier balances" rows={list.data ?? []} loading={list.isLoading} onOpen={r => setId(r.id)} />
     <PartyDrawer partyId={id} onClose={() => setId(null)} />
   </>;
 }

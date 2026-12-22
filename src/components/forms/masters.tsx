@@ -154,7 +154,8 @@ export function EmployeeForm({ open, onClose, initial }: Base) {
           <Field label="Team"><TeamSelect value={f.team_id ?? ""} onChange={v => setF({ ...f, team_id: v })} placeholder="No team" /></Field>
           <Field label="Designation"><Input value={f.designation ?? ""} onChange={e => setF({ ...f, designation: e.target.value })} placeholder="Mason / Helper / Engineer" /></Field>
           <Field label="Staff type"><Select value={f.staff_type} onChange={e => setF({ ...f, staff_type: e.target.value })}><option value="labour">Labour</option><option value="staff">Staff</option></Select></Field>
-          <Field label="Paid"><Select value={f.wage_type} onChange={e => setF({ ...f, wage_type: e.target.value })}><option value="daily">Daily wage</option><option value="monthly">Monthly salary</option></Select></Field>
+          <Field label="Paid" hint={f.wage_type === "monthly" ? (initial && initial.wage_type !== "monthly" ? "Switching to salary: pay already earned from attendance is carried into monthly salary slips, and they move to Attendance → Office salary." : "Office staff: full monthly salary from Attendance → Office salary, not in the wage run.") : undefined}>
+            <Select value={f.wage_type} onChange={e => setF({ ...f, wage_type: e.target.value })}><option value="daily">Daily wage</option><option value="monthly">Monthly salary</option></Select></Field>
           <Field label="Joined on"><Input type="date" value={f.joined_on ?? ""} onChange={e => setF({ ...f, joined_on: e.target.value })} /></Field>
           {initial && <label className="flex items-center gap-2 pt-6 text-sm"><input type="checkbox" checked={!!f.active} onChange={e => setF({ ...f, active: e.target.checked })} /> Active</label>}
         </div>

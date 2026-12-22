@@ -23,7 +23,7 @@ async function as(who, sql, params = []) {
     return { rows: r.rows, count: r.rowCount };
   } catch (e) {
     await c.query("ROLLBACK").catch(() => {});
-    return { error: e.message.split("\n")[0] };
+    return { error: e.message };
   } finally { c.release(); }
 }
 async function must(who, sql, params = []) {
@@ -395,7 +395,7 @@ console.log("\n16. 16 Dec: advances / wages carry a site, master deletes, machin
   check("Advance with no site takes the worker's latest attendance site", !!adv.project_id && (!lastSite || adv.project_id === lastSite.project_id), J({ adv, lastSite }));
   const fresh = (await one("acc", "INSERT INTO employees(code,name) VALUES ('NOATT-1','No Attendance Yet') RETURNING id")).id;
   const r = await as("acc", "SELECT pay_wages($1,'2026-12-10',NULL,'cash',NULL,NULL,$2,'labour_advance')", [petty.id, J([{ employee_id: fresh, amount: 100 }])]);
-  check("Advance to a worker with no attendance and no site is refused with a clear message", !!r.error && /Choose the site for No Attendance Yet/.test(r.error), r.error);
+  check("Advance to a worker with no attendance and no site is refused with a clear message", !!r.error && /Choose the site for this advance to No Attendance Yet/.test(r.error), r.error);
   await must("acc", "SELECT pay_wages($1,'2026-12-10',NULL,'cash',NULL,NULL,$2,'labour_advance')", [petty.id, J([{ employee_id: fresh, amount: 100, project_id: proj.id }])]);
   check("…and accepted once the site is given", (await one("acc", "SELECT project_id FROM transactions WHERE employee_id=$1", [fresh])).project_id === proj.id);
 
@@ -474,6 +474,133 @@ console.log("\n17. 21 Dec: advance recovery, worker opening balance, allowance c
   check("Transport allowance gets the Transport Allowance category", cat?.name === "Transport Allowance", J(cat));
   const d1 = await one("acc", "INSERT INTO wage_adjustments(employee_id,project_id,adj_date,kind,label,amount) VALUES ($1,$2,'2026-12-05','deduction','Fine',50) RETURNING expense_category_id", [e, proj.id]);
   check("Deduction has no category", d1.expense_category_id === null);
+}
+
+console.log("\n18. 22 Dec: office salary, days for pay, wage payment without site, same pay amount, round-off, CSV import, cost basis");
+{
+  // --- salaried staff: attendance pay carried into slips, then out of the wage run
+  const st = (await one("acc", "INSERT INTO employees(code,name,staff_type,wage_type) VALUES ('ST-1','Office Staff','staff','daily') RETURNING id")).id;
+  await must("acc", "INSERT INTO employee_rates(employee_id,rate,effective_from) VALUES ($1,1000,'2026-01-01')", [st]);
+  await admin("INSERT INTO attendance(employee_id,project_id,work_date,day_value) SELECT $1,$2,d,1 FROM generate_series('2026-11-02'::date,'2026-11-06'::date,'1 day') d", [st, proj.id]);
+  const before = await one("acc", "SELECT balance::float b FROM v_labour_balances WHERE employee_id=$1", [st]);
+  // switch to monthly salary 30,000: the 5 days already earned (5,000) become a carried slip for Nov
+  await must("acc", "UPDATE employees SET wage_type='monthly' WHERE id=$1", [st]);
+  await must("acc", "INSERT INTO employee_rates(employee_id,rate,effective_from) VALUES ($1,30000,'2026-11-07')", [st]);
+  const after = await one("acc", "SELECT balance::float b FROM v_labour_balances WHERE employee_id=$1", [st]);
+  check("Unpaid pay carries into the salary ledger unchanged (5,000)", before.b === 5000 && after.b === 5000, J({ before, after }));
+  const carried = await must("acc", "SELECT month::text m, net::float net, source FROM salary_slips WHERE employee_id=$1", [st]);
+  check("…as a slip for Nov marked 'attendance'", carried.length === 1 && carried[0].m === "2026-11-01" && carried[0].net === 5000 && carried[0].source === "attendance", J(carried));
+  check("Salaried staff are out of the wage sheet", (await as("acc", "SELECT count(*)::int n FROM get_wage_sheet('2026-11-02') WHERE employee_id=$1", [st])).rows[0].n === 0);
+  check("…and out of wage lines (no attendance pay any more)", Number((await one("acc", "SELECT count(*) n FROM v_wage_lines WHERE employee_id=$1", [st])).n) === 0);
+  check("Pay wages refuses salaried staff", !!(await as("acc", "SELECT pay_wages($1,'2026-12-01',NULL,'cash',NULL,NULL,$2)", [petty.id, J([{ employee_id: st, amount: 100 }])])).error);
+  // full-month slip: full salary, not salary ÷ 30 × days
+  await must("acc", "SELECT save_salary_slip($1,'2026-11-01',30,1500,'2 days loss of pay',NULL)", [st]);
+  const sl = await one("acc", "SELECT monthly_salary::float s, deductions::float d, net::float n, days_in_month dim, source FROM salary_slips WHERE employee_id=$1 AND month='2026-11-01' AND deleted_at IS NULL", [st]);
+  check("Nov slip = full 30,000 − 1,500 deduction = 28,500 (30 days in Nov)", sl.s === 30000 && sl.n === 28500 && sl.dim === 30 && sl.source === "slip", J(sl));
+  check("A deduction needs a reason", !!(await as("acc", "SELECT save_salary_slip($1,'2026-11-01',30,100,'',NULL)", [st])).error);
+  check("No slip for a future month", !!(await as("acc", "SELECT save_salary_slip($1,(date_trunc('month',current_date)+interval '1 month')::date,30,0,NULL,NULL)", [st])).error);
+  check("No slip for a daily worker", !!(await as("acc", "SELECT save_salary_slip($1,'2026-11-01',30,0,NULL,NULL)", [W[0]])).error);
+  await must("acc", "SELECT pay_salary($1,'2026-12-01','2026-11-01','neft','SAL-NOV',$2)", [bank.id, J([{ employee_id: st, amount: 28500 }])]);
+  const sp = await one("acc", "SELECT category::text c, project_id, description FROM transactions WHERE employee_id=$1 AND category::text='salary_payment'", [st]);
+  check("Pay salary posts a Salary payment with no site", sp.c === "salary_payment" && sp.project_id === null && /Salary — Nov 2026/.test(sp.description), J(sp));
+  check("Salary paid → balance 0", (await one("acc", "SELECT balance::float b FROM v_labour_balances WHERE employee_id=$1", [st])).b === 0);
+  check("Salary cost goes to the head office in the project summary", Number((await one("acc", "SELECT labour_cost FROM v_project_summary WHERE kind='office' LIMIT 1")).labour_cost) >= 28500);
+  check("Switching back to daily is refused once slips exist", !!(await as("acc", "UPDATE employees SET wage_type='daily' WHERE id=$1", [st])).error);
+
+  // --- days for pay
+  const dw = (await one("acc", "INSERT INTO employees(code,name) VALUES ('DW-1','Days Worker') RETURNING id")).id;
+  await must("acc", "INSERT INTO employee_rates(employee_id,rate,effective_from) VALUES ($1,800,'2026-01-01')", [dw]);
+  const wk = "2026-11-30";
+  await admin("INSERT INTO attendance(employee_id,project_id,work_date,day_value) SELECT $1,$2,d,1 FROM generate_series('2026-12-01'::date,'2026-12-03'::date,'1 day') d", [dw, proj.id]);
+  const ws0 = await one("acc", "SELECT total_days::float t, att_days::float a, adj_days::float j, earned::float e FROM get_wage_sheet($1::date) WHERE employee_id=$2", [wk, dw]);
+  await must("acc", "SELECT set_wage_days($1,$2::date,$3,4,'Worked Thursday, not marked')", [dw, wk, proj.id]);
+  const ws1 = await one("acc", "SELECT total_days::float t, att_days::float a, adj_days::float j, earned::float e, balance::float b FROM get_wage_sheet($1::date) WHERE employee_id=$2", [wk, dw]);
+  check("Days for pay: attendance 3 → pay 4 days, wages 3,200", ws0.t === 3 && ws1.t === 4 && ws1.a === 3 && ws1.j === 1 && ws1.e === 3200 && ws1.b === 3200, J({ ws0, ws1 }));
+  check("Attendance itself is unchanged", Number((await one("acc", "SELECT sum(day_value) s FROM attendance WHERE employee_id=$1 AND deleted_at IS NULL", [dw])).s) === 3);
+  check("Site P&L labour follows the days for pay", Number((await one("acc", "SELECT sum(wage) s FROM v_wage_lines WHERE employee_id=$1 AND project_id=$2", [dw, proj.id])).s) === 3200);
+  await must("acc", "SELECT set_wage_days($1,$2::date,$3,4,'same again')", [dw, wk, proj.id]);
+  check("Setting the same days again adds nothing", Number((await one("acc", "SELECT count(*) n FROM wage_day_adjustments WHERE employee_id=$1 AND deleted_at IS NULL", [dw])).n) === 1);
+  check("Days for pay needs a reason", !!(await as("acc", "SELECT set_wage_days($1,$2::date,$3,5,'')", [dw, wk, proj.id])).error);
+  check("Supervisor cannot change days for pay", !!(await as("sup", "SELECT set_wage_days($1,$2::date,$3,5,'x')", [dw, wk, proj.id])).error);
+
+  // --- wage payment without a site, with a deduction; both routes offer the same week amount
+  const pos = await one("acc", "SELECT net::float n, wages_due::float d FROM labour_position(($1::date + 6)) WHERE employee_id=$2", [wk, dw]);
+  check("Position at week end = the sheet's balance at end of week (3,200)", pos.n === ws1.b && pos.d === 3200, J(pos));
+  await must("acc", "SELECT pay_wages($1,'2026-12-07',$2::date,'cash',NULL,NULL,$3)", [petty.id, wk, J([{ employee_id: dw, amount: 3000, deduction: 200, deduction_label: "Tools damage" }])]);
+  const wp = await one("acc", "SELECT project_id FROM transactions WHERE employee_id=$1 AND category='wage_payment'", [dw]);
+  check("Wage payment saved with no site", wp.project_id === null, J(wp));
+  const ws2 = await one("acc", "SELECT deductions::float d, balance::float b FROM get_wage_sheet($1::date) WHERE employee_id=$2", [wk, dw]);
+  check("Deduction 200 lands on the week; balance 3,200 − 200 − 3,000 = 0", ws2.d === 200 && ws2.b === 0, J(ws2));
+  check("A deduction needs a reason", !!(await as("acc", "SELECT pay_wages($1,'2026-12-07',$2::date,'cash',NULL,NULL,$3)", [petty.id, wk, J([{ employee_id: dw, amount: 1, deduction: 5 }])])).error);
+  // overpaid earlier shows up in the position
+  await must("acc", "SELECT pay_wages($1,'2026-12-07',$2::date,'cash',NULL,NULL,$3)", [petty.id, wk, J([{ employee_id: dw, amount: 500 }])]);
+  check("Paying more than earned shows as overpaid 500", (await one("acc", "SELECT overpaid::float o FROM labour_position(($1::date + 6)) WHERE employee_id=$2", [wk, dw])).o === 500);
+
+  // --- purchase bill round-off
+  const rb = await one("acc", "SELECT save_bill_gst(NULL,$1,$2) id", [{ bill_type: "supplier", party_id: sup.id, project_id: proj.id, bill_date: "2026-12-10", gst_type: "intra" },
+    [{ description: "Sand", qty: 1, rate: 7517.60, gst_percent: 18 }]]);
+  let b = await one("acc", "SELECT subtotal::float s, tax_amount::float t, round_off::float r, total::float tot FROM bills WHERE id=$1", [rb.id]);
+  check("New bill: 7,517.60 + GST 1,353.17 = 8,870.77 → rounds to 8,871 (round off +0.23)", b.s === 7517.6 && b.t === 1353.17 && b.r === 0.23 && b.tot === 8871, J(b));
+  await must("acc", "SELECT set_bill_round_off($1,-0.77,'Bank paid 8,870')", [rb.id]);
+  b = await one("acc", "SELECT subtotal::float s, tax_amount::float t, round_off::float r, total::float tot FROM bills WHERE id=$1", [rb.id]);
+  check("Round off set to −0.77 → payable 8,870.00; taxable and GST unchanged", b.s === 7517.6 && b.t === 1353.17 && b.r === -0.77 && b.tot === 8870, J(b));
+  check("Round off over ₹10 is refused", !!(await as("acc", "SELECT set_bill_round_off($1,-15,'x')", [rb.id])).error);
+  check("Supervisor cannot change round off", !!(await as("sup", "SELECT set_bill_round_off($1,0,'x')", [rb.id])).error);
+  // an older-style bill with 0.77 left open after payment
+  const ob = await one("acc", "SELECT save_bill_gst(NULL,$1,$2) id", [{ bill_type: "supplier", party_id: sup.id, project_id: proj.id, bill_date: "2026-12-10", gst_type: "intra", round_off: "0" },
+    [{ description: "Sand", qty: 1, rate: 7517.60, gst_percent: 18 }]]);
+  check("Round off 0 by hand keeps 8,870.77", Number((await one("acc", "SELECT total FROM bills WHERE id=$1", [ob.id])).total) === 8870.77);
+  check("Close with round-off needs a payment first", !!(await as("acc", "SELECT close_bill_round_off($1,'paise')", [ob.id])).error);
+  await must("acc", "SELECT record_payment($1)", [{ category: "supplier_payment", account_id: bank.id, txn_date: "2026-12-11", amount: 8870, party_id: sup.id, allocations: [{ bill_id: ob.id, amount: 8870 }] }]);
+  check("Paid 8,870 → 0.77 open, partial", (await one("acc", "SELECT balance::float b, status FROM v_bill_balances WHERE id=$1", [ob.id])).status === "partial");
+  await must("acc", "SELECT close_bill_round_off($1,'Bank paid 8,870')", [ob.id]);
+  const cl = await one("acc", "SELECT balance::float b, status, round_off::float r, tax_amount::float t FROM v_bill_balances WHERE id=$1", [ob.id]);
+  check("Close with round-off: balance 0, Paid, round off −0.77, GST unchanged", cl.b === 0 && cl.status === "paid" && cl.r === -0.77 && cl.t === 1353.17, J(cl));
+  check("Close with round-off is in the audit log", Number((await one("acc", "SELECT count(*) n FROM audit_log WHERE table_name='bills' AND record_id=$1 AND action='update'", [ob.id])).n) >= 1);
+  const big = await one("acc", "SELECT save_bill_gst(NULL,$1,$2) id", [{ bill_type: "supplier", party_id: sup.id, project_id: proj.id, bill_date: "2026-12-10", gst_type: "intra" }, [{ description: "Bricks", qty: 1, rate: 1000 }]]);
+  await must("acc", "SELECT record_payment($1)", [{ category: "supplier_payment", account_id: bank.id, txn_date: "2026-12-11", amount: 900, party_id: sup.id, allocations: [{ bill_id: big.id, amount: 900 }] }]);
+  check("A balance over ₹10 cannot be closed with round-off", !!(await as("acc", "SELECT close_bill_round_off($1,'x')", [big.id])).error);
+
+  // --- CSV import: all or nothing
+  const imp = await as("acc", "SELECT import_attendance($1)", [J([
+    { line: 2, worker_code: "DW-1", date: "2026-12-08", site: "CHECK-241126", day_value: "1" },
+    { line: 3, worker_code: "dw-1", date: "2026-12-09", site: "CHECK-241126", day_value: "1.5" },
+    { line: 4, worker_code: "NOPE", date: "2026-12-09", site: "CHECK-241126", day_value: "1" },
+    { line: 5, worker_code: "DW-1", date: "09-12-2026", site: "CHECK-241126", day_value: "1" },
+    { line: 6, worker_code: "DW-1", date: "2026-12-08", site: "CHECK-241126", day_value: "1" },
+    { line: 7, worker_code: "DW-1", date: "2026-12-10", site: "Nowhere", day_value: "1" },
+    { line: 8, worker_code: "DW-1", date: "2026-12-01", site: "CHECK-241126", day_value: "1" },
+    { line: 9, worker_code: "DW-1", date: "2026-12-11", site: "CHECK-241126", day_value: "2" }])]);
+  const msg = imp.error ?? "";
+  check("Bad attendance file: refused with each bad line", /Nothing was imported/.test(msg) && /Line 4: worker code "NOPE"/.test(msg) && /Line 5: date/.test(msg) && /Line 6: .*twice/.test(msg)
+    && /Line 7: site "Nowhere"/.test(msg) && /Line 8: .*already marked/.test(msg) && /Line 9: day value/.test(msg) && !/Line 2|Line 3:/.test(msg), msg);
+  check("…and nothing was saved", Number((await one("acc", "SELECT count(*) n FROM attendance WHERE employee_id=$1 AND work_date >= '2026-12-08'", [dw])).n) === 0);
+  const chk = await as("acc", "SELECT import_attendance($1, true)", [J([{ line: 2, worker_code: "DW-1", date: "2026-12-08", site: "CHECK-241126", day_value: "1" }, { line: 3, worker_code: "DW-1", date: "2026-12-09", site: "CHECK Project", status: "leave" }])]);
+  check("Check-only run reports counts and saves nothing", /CHECK_OK:2:1:1/.test(chk.error ?? "") && Number((await one("acc", "SELECT count(*) n FROM attendance WHERE employee_id=$1 AND work_date >= '2026-12-08'", [dw])).n) === 0, chk.error);
+  const ok = await one("acc", "SELECT import_attendance($1) r", [J([{ line: 2, worker_code: "DW-1", date: "2026-12-08", site: "CHECK-241126", day_value: "1" }, { line: 3, worker_code: "DW-1", date: "2026-12-09", site: "CHECK Project", status: "leave" }])]);
+  check("Good attendance file imports (2 rows, 1 day)", ok.r.rows === 2 && Number(ok.r.days) === 1, J(ok));
+  const leave = await one("acc", "SELECT is_leave, day_value::float v FROM attendance WHERE employee_id=$1 AND work_date='2026-12-09'", [dw]);
+  check("Leave imported as leave", leave.is_leave === true && leave.v === 0);
+  const cat = await one("acc", "SELECT name FROM expense_categories WHERE deleted_at IS NULL ORDER BY name LIMIT 1");
+  const acct = await one("acc", "SELECT name FROM money_accounts WHERE id=$1", [petty.id]);
+  const ex1 = await as("acc", "SELECT import_expenses($1)", [J([
+    { line: 2, date: "2026-12-05", category: cat.name, project: "CHECK-241126", account: acct.name, mode: "cash", vendor: "Ravi Hardware", bill_no: "RH-1", gstin: "33ABCDE1234F1Z5", amount: "1000", gst_rate: "18", note: "Nails" },
+    { line: 3, date: "2026-12-05", category: "No Such", project: "", account: acct.name, amount: "50" },
+    { line: 4, date: "2026-12-05", category: cat.name, project: "", account: acct.name, vendor: "Ravi Hardware", bill_no: "rh-1", amount: "50" }])]);
+  check("Bad expense file: refused with reasons, nothing saved", /Line 3: category "No Such"/.test(ex1.error ?? "") && /Line 4: .*twice/.test(ex1.error ?? "")
+    && Number((await one("acc", "SELECT count(*) n FROM transactions WHERE reference='RH-1'")).n) === 0, ex1.error);
+  const ex2 = await one("acc", "SELECT import_expenses($1) r", [J([
+    { line: 2, date: "2026-12-05", category: cat.name, project: "CHECK-241126", account: acct.name, mode: "cash", vendor: "Ravi Hardware", bill_no: "RH-1", gstin: "33ABCDE1234F1Z5", amount: "1000", gst_rate: "18", note: "Nails" },
+    { line: 3, date: "2026-12-06", category: cat.name, project: "", account: acct.name, amount: "250", note: "Tea" }])]);
+  check("Good expense file imports (2 rows, ₹1,430)", ex2.r.rows === 2 && Number(ex2.r.total) === 1430, J(ex2));
+  const t1 = await one("acc", "SELECT t.amount::float a, (SELECT sum(tax) FROM expense_items i WHERE i.transaction_id=t.id)::float g, eb.vendor_gstin FROM transactions t JOIN expense_bills eb ON eb.transaction_id=t.id WHERE t.reference='RH-1'");
+  check("Imported expense keeps GST and GSTIN", t1.a === 1180 && t1.g === 180 && t1.vendor_gstin === "33ABCDE1234F1Z5", J(t1));
+  check("Same bill again is refused as a duplicate", /already recorded/.test((await as("acc", "SELECT import_expenses($1)", [J([{ line: 2, date: "2026-12-05", category: cat.name, account: acct.name, vendor: "Ravi Hardware", bill_no: "RH-1", gstin: "33ABCDE1234F1Z5", amount: "1000", gst_rate: "18" }])])).error ?? ""));
+  check("Supervisor cannot import expenses", !!(await as("sup", "SELECT import_expenses($1)", [J([{ line: 2, date: "2026-12-05", category: cat.name, account: acct.name, amount: "1" }])])).error);
+
+  // --- project cost on the P&L basis (excl. GST); cash position keeps GST
+  const ps = await one("acc", "SELECT total_cost::float c, total_cost_incl_gst::float ci, gst_on_costs::float g FROM v_project_summary WHERE id=$1", [proj.id]);
+  check("Project cost excludes GST; incl-GST figure = cost + GST on costs", Math.abs(ps.ci - ps.c - ps.g) < 0.01 && ps.g > 0, J(ps));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

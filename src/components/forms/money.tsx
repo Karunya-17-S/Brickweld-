@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { Modal, Field, Input, Textarea, MoneyInput, Select, Spinner, Badge, cx } from "../ui";
-import { AccountSelect, CategorySelect, ModeSelect, PartySelect, ProjectSelect, EmployeeSelect, useAccounts } from "../pickers";
-import { useAction, useList, insertRow, updateRow, rpc, fetchAll, type Row } from "@/lib/data";
+import { AccountSelect, CategorySelect, ModeSelect, PartySelect, ProjectSelect, EmployeeSelect, useAccounts, useEmployees } from "../pickers";
+import { useAction, useList, useRpc, insertRow, updateRow, rpc, fetchAll, type Row } from "@/lib/data";
 import { GstLines, GstTypeSelect, gstTypeFor, useCompanyGstin, type GstType } from "../gst";
-import { inr, n, todayISO, fmtDate } from "@/lib/format";
+import { inr, n, todayISO, fmtDate, addDays } from "@/lib/format";
 import { toast } from "../toast";
 
 interface Base { open: boolean; onClose: () => void }
@@ -329,64 +329,82 @@ export function CapitalForm({ open, onClose, kind = "md_investment", initial }: 
 export function WagePayForm({ open, onClose, employeeId, kind = "wage_payment", weekStart, suggested, projectId }: Base & { employeeId?: string; kind?: "wage_payment" | "labour_advance"; weekStart?: string; suggested?: number; projectId?: string }) {
   const [f, setF] = useState<Row>({});
   const [touched, setTouched] = useState(false);   // amount typed by hand → stop filling it in
-  useEffect(() => { if (open) { setTouched(false); setF({ employee_id: employeeId ?? "", kind, amount: suggested ? String(suggested) : "", recover: "", account_id: "", date: todayISO(), mode: "cash", reference: "", week_start: weekStart ?? "", project_id: projectId ?? "" }); } }, [open, employeeId, kind, weekStart, suggested, projectId]);
-  // the site defaults to where the worker last worked (on or before the payment date)
-  const last = useList("attendance", { select: "id,project_id,work_date", eq: { employee_id: f.employee_id || undefined }, lte: { work_date: f.date || undefined },
-    order: [{ col: "work_date", asc: false }], limit: 1, enabled: open && !!f.employee_id });
-  const lastSite = last.data?.[0]?.project_id as string | undefined;
-  useEffect(() => { if (open && lastSite && !f.project_id) setF(x => ({ ...x, project_id: lastSite })); }, [open, lastSite, f.project_id]);
-  // wages owed and advance outstanding are tracked separately; net = wages owed − advance
-  const balQ = useList("v_labour_balances", { select: "employee_id,balance,wages_due,advance_outstanding", eq: { employee_id: f.employee_id || undefined }, order: [{ col: "employee_id" }], enabled: open && !!f.employee_id });
-  const b = balQ.data?.[0];
-  const due = n(b?.wages_due), out = Math.max(0, n(b?.advance_outstanding));
+  useEffect(() => { if (open) { setTouched(false); setF({ employee_id: employeeId ?? "", kind, amount: suggested ? String(suggested) : "", recover: "", deduction: "", deduction_label: "", account_id: "", date: todayISO(), mode: "cash", reference: "", week_start: weekStart ?? "", project_id: projectId ?? "" }); } }, [open, employeeId, kind, weekStart, suggested, projectId]);
   const isPay = (f.kind ?? "wage_payment") === "wage_payment";
+  const emps = useEmployees();
+  const emp = (emps.data ?? []).find(e => e.id === f.employee_id);
+  const salaried = isPay && emp?.wage_type === "monthly";
+  // an ADVANCE takes the site the worker last worked at; a WAGE PAYMENT carries no site (labour cost by site comes from attendance)
+  const last = useList("attendance", { select: "id,project_id,work_date", eq: { employee_id: f.employee_id || undefined }, lte: { work_date: f.date || undefined },
+    order: [{ col: "work_date", asc: false }], limit: 1, enabled: open && !!f.employee_id && !isPay });
+  const lastSite = last.data?.[0]?.project_id as string | undefined;
+  useEffect(() => { if (open && !isPay && lastSite && !f.project_id) setF(x => ({ ...x, project_id: lastSite })); }, [open, lastSite, f.project_id, isPay]);
+  // paying for a week = owed up to the END OF THAT WEEK (same as the wage sheet row); otherwise owed up to today
+  const asOf = isPay && f.week_start ? addDays(f.week_start, 6) : todayISO();
+  const posQ = useRpc<Row[]>("labour_position", { p_as_of: asOf }, open && !!f.employee_id);
+  const b = (posQ.data ?? []).find(x => x.employee_id === f.employee_id);
+  const due = n(b?.wages_due), out = Math.max(0, n(b?.advance_outstanding));
   const r2 = (v: number) => Math.round(v * 100) / 100;
+  const cashFor = (rec: number, ded: number) => Math.max(0, r2(due - rec - ded));
   useEffect(() => {
     if (!open || !b || !isPay) return;
     const rec = r2(Math.min(out, Math.max(0, due)));
-    setF(x => ({ ...x, recover: rec ? String(rec) : "", amount: touched ? x.amount : (Math.max(0, due - rec) ? String(r2(Math.max(0, due - rec))) : "") }));
+    setF(x => ({ ...x, recover: rec ? String(rec) : "", amount: touched ? x.amount : (cashFor(rec, n(x.deduction)) ? String(cashFor(rec, n(x.deduction))) : "") }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, b?.employee_id, b?.wages_due, b?.advance_outstanding, isPay]);
-  const setRecover = (v: string) => setF(x => ({ ...x, recover: v, amount: touched ? x.amount : (Math.max(0, due - n(v)) ? String(r2(Math.max(0, due - n(v)))) : "") }));
+  }, [open, b?.employee_id, b?.wages_due, b?.advance_outstanding, isPay, asOf]);
+  const setRecover = (v: string) => setF(x => ({ ...x, recover: v, amount: touched ? x.amount : (cashFor(n(v), n(x.deduction)) ? String(cashFor(n(v), n(x.deduction))) : "") }));
+  const setDeduction = (v: string) => setF(x => ({ ...x, deduction: v, amount: touched ? x.amount : (cashFor(n(x.recover), n(v)) ? String(cashFor(n(x.recover), n(v))) : "") }));
   const warn = useBalanceWarning(f.account_id, f.amount);
   const rec = isPay ? n(f.recover) : 0;
+  const ded = isPay ? n(f.deduction) : 0;
   const save = useAction(() => rpc("pay_wages", {
     p_account: f.account_id || null, p_date: f.date, p_week_start: isPay && f.week_start ? f.week_start : null, p_mode: f.mode,
-    p_reference: f.reference || null, p_team: null, p_lines: [{ employee_id: f.employee_id, amount: n(f.amount), recover: rec, project_id: f.project_id }], p_kind: f.kind,
-  }), !isPay ? "Advance given" : n(f.amount) > 0 ? "Wage paid" : "Advance recovery saved");
+    p_reference: f.reference || null, p_team: null,
+    p_lines: [{ employee_id: f.employee_id, amount: n(f.amount), recover: rec, deduction: ded, deduction_label: f.deduction_label || null, project_id: f.project_id || null }], p_kind: f.kind,
+  }), !isPay ? "Advance given" : n(f.amount) > 0 ? "Wage paid" : "Saved");
   const tooMuch = rec > out + 0.001;
-  const ok = f.employee_id && f.project_id && !tooMuch && ((n(f.amount) > 0 && f.account_id) || (isPay && rec > 0 && !n(f.amount)));
+  const ok = f.employee_id && !salaried && (isPay || f.project_id) && !tooMuch && (!ded || f.deduction_label?.trim())
+    && ((n(f.amount) > 0 && f.account_id) || (isPay && (rec > 0 || ded > 0) && !n(f.amount)));
   return (
-    <Modal open={open} onClose={onClose} title={isPay ? "Pay wages" : "Give advance"} width="max-w-lg" footer={<Footer onClose={onClose} busy={save.isPending} disabled={!ok} />}>
+    <Modal open={open} onClose={onClose} title={isPay ? (f.week_start ? `Pay wages · up to the end of week of ${fmtDate(f.week_start)}` : "Pay wages · total owed to date") : "Give advance"} width="max-w-lg" footer={<Footer onClose={onClose} busy={save.isPending} disabled={!ok} />}>
       <form id="mform" onSubmit={e => { e.preventDefault(); save.mutate(undefined, { onSuccess: onClose }); }} className="grid grid-cols-2 gap-4">
         <Field label="Type" className="col-span-2">
-          <Select value={f.kind ?? "wage_payment"} onChange={e => setF({ ...f, kind: e.target.value })}>
+          <Select value={f.kind ?? "wage_payment"} onChange={e => setF({ ...f, kind: e.target.value, project_id: e.target.value === "wage_payment" ? "" : f.project_id })}>
             <option value="wage_payment">Wage payment (settles earned wages)</option>
             <option value="labour_advance">Advance (deducted from future wages)</option>
           </Select>
         </Field>
-        <Field label="Worker" required className="col-span-2"><EmployeeSelect value={f.employee_id ?? ""} onChange={v => { setTouched(false); setF({ ...f, employee_id: v, project_id: projectId ?? "", amount: "", recover: "" }); }} /></Field>
-        {b && (
-          <div className="col-span-2 grid grid-cols-3 gap-2 rounded-md bg-slate-50 px-3 py-2 text-xs" data-testid="pay-summary">
-            <div><div className="text-ink-500">Wages owed</div><div className="text-sm font-semibold tabular-nums">{inr(due)}</div></div>
-            <div><div className="text-ink-500">Advance to recover</div><div className={cx("text-sm font-semibold tabular-nums", out > 0 && "text-amber-700")}>{inr(out)}</div></div>
-            <div><div className="text-ink-500">Net (owed − advance)</div><div className="text-sm font-semibold tabular-nums">{inr(n(b.balance))}</div></div>
+        <Field label="Worker" required className="col-span-2"><EmployeeSelect value={f.employee_id ?? ""} onChange={v => { setTouched(false); setF({ ...f, employee_id: v, project_id: isPay ? f.project_id : (projectId ?? ""), amount: "", recover: "" }); }} /></Field>
+        {salaried && <div className="col-span-2 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-800">{emp?.name} is office staff on a monthly salary. Pay them from <b>Attendance → Office salary</b>.</div>}
+        {isPay && b && !salaried && (
+          <div className="col-span-2 rounded-md bg-slate-50 px-3 py-2 text-xs" data-testid="pay-summary">
+            <div className="mb-1 font-medium text-ink-700" data-testid="pay-basis">{f.week_start ? `Owed up to the end of the week of ${fmtDate(f.week_start)} (${fmtDate(asOf)})` : "Total owed to date (today)"}</div>
+            <div className="grid grid-cols-3 gap-2">
+              <div><div className="text-ink-500">Wages owed</div><div className="text-sm font-semibold tabular-nums">{inr(due)}</div></div>
+              <div><div className="text-ink-500">Advance to recover</div><div className={cx("text-sm font-semibold tabular-nums", out > 0 && "text-amber-700")}>{inr(out)}</div></div>
+              <div><div className="text-ink-500">Net (owed − advance)</div><div className="text-sm font-semibold tabular-nums">{inr(n(b.net))}</div></div>
+            </div>
+            {n(b.overpaid) > 0.009 && <div className="mt-1 text-amber-700">Paid {inr(b.overpaid)} more than earned so far — nothing is due.</div>}
           </div>
         )}
-        <Field label="Site / project" required className="col-span-2" hint={f.employee_id && !lastSite && !last.isLoading ? "No attendance yet — choose the site" : lastSite && f.project_id === lastSite ? "Where the worker last worked" : undefined}>
-          <ProjectSelect value={f.project_id ?? ""} onChange={v => setF({ ...f, project_id: v })} onlyOpen placeholder="Choose the site" /></Field>
+        {!isPay && <Field label="Site / project" required className="col-span-2" hint={f.employee_id && !lastSite && !last.isLoading ? "No attendance yet — choose the site" : lastSite && f.project_id === lastSite ? "Where the worker last worked" : undefined}>
+          <ProjectSelect value={f.project_id ?? ""} onChange={v => setF({ ...f, project_id: v })} onlyOpen placeholder="Choose the site" /></Field>}
         {isPay && out > 0 && (
           <Field label="Recover from advance" className="col-span-2" error={tooMuch ? `Only ${inr(out)} is still to recover` : undefined}
             hint="Cut from this payment and set against the advance. Put a smaller figure to recover it over several weeks.">
             <MoneyInput value={f.recover ?? ""} onChange={setRecover} /></Field>
         )}
-        <Field label={isPay ? "Cash paid now" : "Amount"} required={!isPay || !rec} hint={isPay && b ? `Wages owed ${inr(due)}${rec ? ` − recovered ${inr(rec)}` : ""} = ${inr(Math.max(0, due - rec))}` : suggested ? `Balance due ${inr(suggested)}` : undefined}>
+        {isPay && <Field label="Deduction" hint="Fine, damage, food… cut from this payment"><MoneyInput value={f.deduction ?? ""} onChange={setDeduction} /></Field>}
+        {isPay && <Field label="Deduction for" required={ded > 0}><Input value={f.deduction_label ?? ""} onChange={e => setF({ ...f, deduction_label: e.target.value })} placeholder="e.g. Tools damage" list="ded-labels" /><datalist id="ded-labels"><option value="Food" /><option value="Room rent" /><option value="Fine" /><option value="Tools damage" /></datalist></Field>}
+        <Field label={isPay ? "Cash paid now" : "Amount"} required={!isPay || (!rec && !ded)} hint={isPay && b ? `Wages owed ${inr(due)}${rec ? ` − recovered ${inr(rec)}` : ""}${ded ? ` − deduction ${inr(ded)}` : ""} = ${inr(cashFor(rec, ded))}` : suggested ? `Balance due ${inr(suggested)}` : undefined}>
           <MoneyInput value={f.amount ?? ""} onChange={v => { setTouched(true); setF({ ...f, amount: v }); }} /></Field>
         <Field label="Date" required><Input type="date" value={f.date ?? ""} onChange={e => setF({ ...f, date: e.target.value })} /></Field>
         {(!isPay || n(f.amount) > 0) && <Field label="Paid from" required error={warn} className="col-span-2"><AccountSelect value={f.account_id ?? ""} onChange={v => setF({ ...f, account_id: v })} /></Field>}
         {(!isPay || n(f.amount) > 0) && <Field label="Mode"><ModeSelect value={f.mode ?? "cash"} onChange={v => setF({ ...f, mode: v })} /></Field>}
-        {isPay && n(f.amount) > 0 && <Field label="For week starting"><Input type="date" value={f.week_start ?? ""} onChange={e => setF({ ...f, week_start: e.target.value })} /></Field>}
-        {isPay && rec > 0 && !n(f.amount) && <div className="col-span-2 text-xs text-ink-500">No cash is paid: only the advance recovery is saved.</div>}
+        {isPay && <Field label="For week starting" hint={f.week_start ? "Pays up to the end of this week" : "Empty = everything owed to date"}><Input type="date" value={f.week_start ?? ""} onChange={e => setF({ ...f, week_start: e.target.value })} /></Field>}
+        {isPay && n(f.amount) > 0 && <Field label="Site (optional)" className="col-span-2" hint="Only for the day book. Labour cost by site comes from attendance.">
+          <ProjectSelect value={f.project_id ?? ""} onChange={v => setF({ ...f, project_id: v })} placeholder="No site" /></Field>}
+        {isPay && (rec > 0 || ded > 0) && !n(f.amount) && <div className="col-span-2 text-xs text-ink-500">No cash is paid: only the {[rec > 0 && "advance recovery", ded > 0 && "deduction"].filter(Boolean).join(" and ")} is saved.</div>}
       </form>
     </Modal>
   );

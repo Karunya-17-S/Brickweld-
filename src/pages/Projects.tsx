@@ -40,7 +40,7 @@ export function ProjectsPage() {
       { key: "contract_value", header: "Contract", money: true, total: true },
       { key: "received", header: "Received", money: true, total: true },
       { key: "receivable", header: "To receive", money: true, total: true },
-      { key: "total_cost", header: "Cost so far", money: true, total: true },
+      { key: "total_cost", header: "Cost so far (excl. GST)", money: true, total: true },
       { key: "profit", header: "Profit", money: true, total: true, value: (r: Row) => n(r.contract_value) - n(r.total_cost),
         render: (r: Row) => r.kind === "office" ? <span className="text-ink-400">—</span> : <Money value={n(r.contract_value) - n(r.total_cost)} signed /> },
     ] as Col[] : []),
@@ -101,9 +101,9 @@ export function ProjectDetailPage() {
               <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
                 <Stat label="Contract value" value={inrCompact(sum.contract_value)} sub={n(sum.variations) ? `incl. variations ${inrCompact(sum.variations)}` : "base contract"} />
                 <Stat label="Received" value={inrCompact(sum.received)} tone="green" sub={`Invoiced ${inrCompact(sum.invoiced)} · due ${inrCompact(sum.invoice_balance)}`} />
-                <Stat label="Cost so far" value={inrCompact(sum.total_cost)} sub={`Bills pending ${inrCompact(sum.bills_pending)}`} />
+                <Stat label="Cost so far (excl. GST)" value={inrCompact(sum.total_cost)} sub={`GST on costs ${inrCompact(sum.gst_on_costs)} · bills pending ${inrCompact(sum.bills_pending)}`} />
                 <Stat label="Profit (contract − cost)" value={inrCompact(profit)} tone={profit >= 0 ? "green" : "red"} sub={n(sum.contract_value) > 0 ? `${(profit / n(sum.contract_value) * 100).toFixed(1)}% margin` : "Set a contract value"} />
-                <Stat label="Cash position" value={inrCompact(n(sum.received) - n(sum.total_cost) + n(sum.bills_pending))} tone="blue" sub="Received − paid out" />
+                <Stat label="Cash position" value={inrCompact(n(sum.received) - n(sum.total_cost_incl_gst ?? sum.total_cost) + n(sum.bills_pending))} tone="blue" sub="Received − paid out (with GST)" />
               </div>
               <div className="grid gap-5 lg:grid-cols-2">
                 <Section title="Cost breakdown">
@@ -144,7 +144,8 @@ function CostBars({ s }: { s: Row }) {
           <div className="h-2 rounded-full bg-slate-100"><div className="h-2 rounded-full bg-brand-500" style={{ width: `${n(v) / total * 100}%` }} /></div>
         </div>
       ))}
-      <div className="flex justify-between border-t border-slate-100 pt-2 text-sm font-semibold"><span>Total cost</span><span className="tabular-nums">{inr(s.total_cost)}</span></div>
+      <div className="flex justify-between border-t border-slate-100 pt-2 text-sm font-semibold"><span>Total cost (excl. GST, same as the P&L)</span><span className="tabular-nums">{inr(s.total_cost)}</span></div>
+      <div className="flex justify-between text-xs text-ink-500"><span>GST paid on these costs (input credit)</span><span className="tabular-nums">{inr(s.gst_on_costs)}</span></div>
     </div>
   );
 }
@@ -253,9 +254,9 @@ function ContractorsTab({ projectId }: { projectId: string }) {
   );
 }
 
-export function BillsTable({ rows, loading, onOpen }: { rows: Row[] | undefined; loading?: boolean; onOpen?: (r: Row) => void }) {
+export function BillsTable({ rows, loading, onOpen, title }: { rows: Row[] | undefined; loading?: boolean; onOpen?: (r: Row) => void; title?: string }) {
   return (
-    <DataTable rows={rows} loading={loading} onRowClick={onOpen} exportName="bills" rowClass={r => r.is_void ? "opacity-50" : undefined}
+    <DataTable rows={rows} loading={loading} onRowClick={onOpen} exportName={title ? title.toLowerCase().replace(/ /g, "_") : "bills"} printTitle={title ?? "Bills"} rowClass={r => r.is_void ? "opacity-50" : undefined}
       cols={[
         { key: "bill_date", header: "Date", render: r => fmtDate(r.bill_date) },
         { key: "bill_no", header: "Bill", render: r => <div><div className={cx("font-medium", onOpen && "link")}>{r.bill_no}</div>{r.vendor_ref && <div className="text-xs text-ink-500">Ref {r.vendor_ref}</div>}</div> },

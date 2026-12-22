@@ -5,7 +5,7 @@ import { fmtDate, n } from "./format";
  *  In money lists (cash book, day book, statements) a batch is shown as ONE line —
  *  one bank / petty cash entry — with the per-worker split kept inside `lines`.
  *  Worker balances, the wage register and the P&L still use each worker's own record. */
-const BATCHED = new Set(["wage_payment", "labour_advance"]);
+const BATCHED = new Set(["wage_payment", "labour_advance", "salary_payment"]);
 
 export function groupWageBatches(rows: Row[]): Row[] {
   const groups = new Map<string, Row[]>();
@@ -27,7 +27,7 @@ export function batchRow(g: Row[]): Row {
   const nos = g.map(x => String(x.txn_no ?? "")).sort();
   const first = g[0];
   const codes = [...new Set(g.map(x => x.project_code).filter(Boolean))];
-  const what = first.category === "wage_payment" ? "Wages" : "Advances";
+  const what = first.category === "wage_payment" ? "Wages" : first.category === "salary_payment" ? "Salaries" : "Advances";
   return {
     ...first,
     id: `batch:${first.batch_id}`,
@@ -38,7 +38,7 @@ export function batchRow(g: Row[]): Row {
     void_count: g.length - live.length,
     txn_no: nos.length > 1 ? `${nos[0]} – ${nos[nos.length - 1].replace(/^TXN-/, "")}` : nos[0],
     employee_id: null,
-    employee_name: `${what} · ${g.length} workers`,
+    employee_name: `${what} · ${g.length} ${first.category === "salary_payment" ? "staff" : "workers"}`,
     project_code: codes.length === 1 ? codes[0] : codes.length ? "Several" : null,
     description: [first.team_name, first.week_start ? `week of ${fmtDate(first.week_start)}` : null].filter(Boolean).join(" · ") || null,
   };

@@ -80,7 +80,7 @@ with sync_playwright() as p:
     poid = sql("SELECT id FROM purchase_orders WHERE deleted_at IS NULL ORDER BY po_no LIMIT 1")
     md.goto(BASE + f"/materials?tab=po&id={poid}"); md.wait_for_load_state("networkidle"); md.wait_for_timeout(800)
     with md.context.expect_page() as pop:
-        md.get_by_role("button", name="Print").first.click()
+        md.get_by_role("button", name="Print", exact=True).last.click()
     w = pop.value; w.wait_for_load_state()
     html = w.content()
     check("PO print has 'For <company>' signature block", "Authorised Signature" in html and "For " in html, html[-400:])
@@ -139,8 +139,9 @@ with sync_playwright() as p:
     dlg = md.locator("[role=dialog]").last
     amt = dlg.locator("label", has_text="Cash paid now").locator("input").input_value()
     check("Pay wages form opens with the balance filled", amt.replace(",", "") in ("800", "800.00"), amt)
-    site_val = dlg.locator("label", has_text="Site / project").locator("select").input_value()
-    check("Pay wages site defaults to the latest attendance site", site_val == same, site_val)
+    # 22 Dec: a wage payment carries no site — the optional site for the day book starts empty
+    site_sel = dlg.locator("label", has_text="Site (optional)").locator("select")
+    check("Pay wages has no required site; optional site starts empty", site_sel.count() == 1 and site_sel.input_value() == "" and dlg.locator("label", has_text="Site / project").count() == 0)
     md.keyboard.press("Escape")
 
     print("\nInvoices need a project")
