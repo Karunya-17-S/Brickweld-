@@ -395,9 +395,7 @@ console.log("\n16. 16 Dec: advances / wages carry a site, master deletes, machin
   check("Advance with no site takes the worker's latest attendance site", !!adv.project_id && (!lastSite || adv.project_id === lastSite.project_id), J({ adv, lastSite }));
   const fresh = (await one("acc", "INSERT INTO employees(code,name) VALUES ('NOATT-1','No Attendance Yet') RETURNING id")).id;
   const r = await as("acc", "SELECT pay_wages($1,'2026-12-10',NULL,'cash',NULL,NULL,$2,'labour_advance')", [petty.id, J([{ employee_id: fresh, amount: 100 }])]);
-  check("Advance to a worker with no attendance and no site is refused with a clear message", !!r.error && /Choose the site for this advance to No Attendance Yet/.test(r.error), r.error);
-  await must("acc", "SELECT pay_wages($1,'2026-12-10',NULL,'cash',NULL,NULL,$2,'labour_advance')", [petty.id, J([{ employee_id: fresh, amount: 100, project_id: proj.id }])]);
-  check("…and accepted once the site is given", (await one("acc", "SELECT project_id FROM transactions WHERE employee_id=$1", [fresh])).project_id === proj.id);
+  check("24 Dec: advance to a worker with no attendance is saved with no site (site not asked)", !r.error && (await one("acc", "SELECT project_id FROM transactions WHERE employee_id=$1", [fresh])).project_id === null, r.error);
 
   for (const t of ["expense_categories", "job_types", "materials"]) {
     const id = (await one("acc", `INSERT INTO ${t}(name) VALUES ('ZZ del ${t}') RETURNING id`)).id;

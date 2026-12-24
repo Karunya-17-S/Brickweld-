@@ -334,11 +334,7 @@ export function WagePayForm({ open, onClose, employeeId, kind = "wage_payment", 
   const emps = useEmployees();
   const emp = (emps.data ?? []).find(e => e.id === f.employee_id);
   const salaried = isPay && emp?.wage_type === "monthly";
-  // an ADVANCE takes the site the worker last worked at; a WAGE PAYMENT carries no site (labour cost by site comes from attendance)
-  const last = useList("attendance", { select: "id,project_id,work_date", eq: { employee_id: f.employee_id || undefined }, lte: { work_date: f.date || undefined },
-    order: [{ col: "work_date", asc: false }], limit: 1, enabled: open && !!f.employee_id && !isPay });
-  const lastSite = last.data?.[0]?.project_id as string | undefined;
-  useEffect(() => { if (open && !isPay && lastSite && !f.project_id) setF(x => ({ ...x, project_id: lastSite })); }, [open, lastSite, f.project_id, isPay]);
+  // an ADVANCE asks for no site: the site wages already carry it (the database tags it with the worker's last site, for the P&L memo only)
   // paying for a week = owed up to the END OF THAT WEEK (same as the wage sheet row); otherwise owed up to today
   const asOf = isPay && f.week_start ? addDays(f.week_start, 6) : todayISO();
   const posQ = useRpc<Row[]>("labour_position", { p_as_of: asOf }, open && !!f.employee_id);
@@ -360,10 +356,10 @@ export function WagePayForm({ open, onClose, employeeId, kind = "wage_payment", 
   const save = useAction(() => rpc("pay_wages", {
     p_account: f.account_id || null, p_date: f.date, p_week_start: isPay && f.week_start ? f.week_start : null, p_mode: f.mode,
     p_reference: f.reference || null, p_team: null,
-    p_lines: [{ employee_id: f.employee_id, amount: n(f.amount), recover: rec, deduction: ded, deduction_label: f.deduction_label || null, project_id: f.project_id || null }], p_kind: f.kind,
+    p_lines: [{ employee_id: f.employee_id, amount: n(f.amount), recover: rec, deduction: ded, deduction_label: f.deduction_label || null, project_id: isPay ? f.project_id || null : null }], p_kind: f.kind,
   }), !isPay ? "Advance given" : n(f.amount) > 0 ? "Wage paid" : "Saved");
   const tooMuch = rec > out + 0.001;
-  const ok = f.employee_id && !salaried && (isPay || f.project_id) && !tooMuch && (!ded || f.deduction_label?.trim())
+  const ok = f.employee_id && !salaried && !tooMuch && (!ded || f.deduction_label?.trim())
     && ((n(f.amount) > 0 && f.account_id) || (isPay && (rec > 0 || ded > 0) && !n(f.amount)));
   return (
     <Modal open={open} onClose={onClose} title={isPay ? (f.week_start ? `Pay wages · up to the end of week of ${fmtDate(f.week_start)}` : "Pay wages · total owed to date") : "Give advance"} width="max-w-lg" footer={<Footer onClose={onClose} busy={save.isPending} disabled={!ok} />}>
@@ -387,8 +383,6 @@ export function WagePayForm({ open, onClose, employeeId, kind = "wage_payment", 
             {n(b.overpaid) > 0.009 && <div className="mt-1 text-amber-700">Paid {inr(b.overpaid)} more than earned so far — nothing is due.</div>}
           </div>
         )}
-        {!isPay && <Field label="Site / project" required className="col-span-2" hint={f.employee_id && !lastSite && !last.isLoading ? "No attendance yet — choose the site" : lastSite && f.project_id === lastSite ? "Where the worker last worked" : undefined}>
-          <ProjectSelect value={f.project_id ?? ""} onChange={v => setF({ ...f, project_id: v })} onlyOpen placeholder="Choose the site" /></Field>}
         {isPay && out > 0 && (
           <Field label="Recover from advance" className="col-span-2" error={tooMuch ? `Only ${inr(out)} is still to recover` : undefined}
             hint="Cut from this payment and set against the advance. Put a smaller figure to recover it over several weeks.">
