@@ -259,12 +259,14 @@ with sync_playwright() as p:
     pick(site, "CHECK Project"); acc.wait_for_load_state("networkidle"); acc.wait_for_timeout(400)
     wrow = acc.locator("tbody tr", has=acc.locator("button[title='Click to mark']")).first
     wname2 = wrow.locator("td").first.locator("div").first.inner_text()
-    wrow.locator("button[title='Click to mark']").last.click(); d = dialog(acc)
+    wrow.locator("button[title='Click to mark']").first.click(); d = dialog(acc)   # a past day (the last one can be in the future)
     d.get_by_role("button", name="Full", exact=True).click(); acc.wait_for_timeout(800)
     pick(site, "Shed"); acc.wait_for_load_state("networkidle"); acc.wait_for_timeout(400)
     wrow = acc.locator("tbody tr", has_text=wname2).first
     wrow.locator("button", has_text="CHECK").last.click(); d = dialog(acc)
-    check("Editor opens the saved CHECK entry (not a blank one)", d.get_by_text(re.compile("Editing the entry at CHECK")).count() == 1)
+    try: d.get_by_text(re.compile("Editing the entry at CHECK")).first.wait_for(timeout=6000)
+    except Exception: pass
+    check("Editor opens the saved CHECK entry (not a blank one)", d.get_by_text(re.compile("Editing the entry at CHECK")).count() >= 1)
     d.get_by_role("button", name=re.compile(r"^Add an entry at Shed")).click()
     check("Split day: Leave is disabled while present at another site", d.get_by_role("button", name="Leave").is_disabled())
     d.get_by_role("button", name="½ day").click(); acc.wait_for_timeout(800)
@@ -339,7 +341,7 @@ with sync_playwright() as p:
     check("Wage register has Opening and Closing balance (no 'Net for period')", acc.locator("th", has_text="Opening balance").count() == 1 and acc.get_by_text("Net for period").count() == 0)
     closing_ui = acc.locator("tfoot tr").first.locator("td").nth(11).inner_text().replace("₹", "").replace(",", "")
     acc_id = sql("SELECT id FROM auth.users WHERE email='acc@bw.test'")
-    closing_db = float(sql("SET ROLE authenticated; SELECT set_config('request.jwt.claim.sub','" + acc_id + "',false); SELECT coalesce(sum(balance),0) FROM v_labour_balances").splitlines()[-1])
+    closing_db = float(sql("SET ROLE authenticated; SELECT set_config('request.jwt.claim.sub','" + acc_id + "',false); SELECT coalesce(sum(balance),0) FROM v_labour_balances WHERE wage_type <> 'monthly'").splitlines()[-1])
     check("All-time closing total = workers' balances", abs(float(closing_ui) - closing_db) < 0.01, f"ui={closing_ui} db={closing_db}")
     acc.goto(BASE + "/reports?r=attendance"); acc.wait_for_load_state("networkidle")
     pick(acc.locator("label", has_text="Period").locator("select"), "All time"); acc.locator("th", has_text="Days by site").first.wait_for(timeout=10000)

@@ -603,6 +603,29 @@ console.log("\n18. 22 Dec: office salary, days for pay, wage payment without sit
   check("Project cost excludes GST; incl-GST figure = cost + GST on costs", Math.abs(ps.ci - ps.c - ps.g) < 0.01 && ps.g > 0, J(ps));
 }
 
+console.log("\n19. 24 Dec: days paid drive loss of pay; salary paid counts for its month");
+{
+  const s2 = (await one("acc", "INSERT INTO employees(code,name,staff_type,wage_type) VALUES ('ST-2','Site Engineer','staff','monthly') RETURNING id")).id;
+  await must("acc", "INSERT INTO employee_rates(employee_id,rate,effective_from) VALUES ($1,20000,'2026-01-01')", [s2]);
+  await must("acc", "SELECT save_salary_slip($1,'2026-11-01',28,0,NULL,NULL)", [s2]);
+  let sl = await one("acc", "SELECT days_paid::float d, lop_amount::float l, deductions::float x, net::float n FROM salary_slips WHERE employee_id=$1 AND month='2026-11-01' AND deleted_at IS NULL", [s2]);
+  check("28 of 30 days: loss of pay 20,000 ÷ 30 × 2 = 1,333.33, net 18,666.67", sl.d === 28 && sl.l === 1333.33 && sl.n === 18666.67, J(sl));
+  await must("acc", "SELECT save_salary_slip($1,'2026-11-01',30,500,'Canteen',NULL)", [s2]);
+  sl = await one("acc", "SELECT lop_amount::float l, deductions::float x, net::float n FROM salary_slips WHERE employee_id=$1 AND month='2026-11-01' AND deleted_at IS NULL", [s2]);
+  check("Full month: no loss of pay, exact salary − other deductions (19,500)", sl.l === 0 && sl.x === 500 && sl.n === 19500, J(sl));
+  check("Half days allowed, quarter days refused", !(await as("acc", "SELECT save_salary_slip($1,'2026-11-01',29.5,0,NULL,NULL)", [s2])).error && !!(await as("acc", "SELECT save_salary_slip($1,'2026-11-01',29.25,0,NULL,NULL)", [s2])).error);
+  check("Loss of pay + deductions over the salary is refused", !!(await as("acc", "SELECT save_salary_slip($1,'2026-11-01',0,1,'x',NULL)", [s2])).error);
+  await must("acc", "SELECT save_salary_slip($1,'2026-11-01',30,0,NULL,NULL)", [s2]);
+  await must("acc", "SELECT save_salary_slip($1,'2026-12-01',31,0,NULL,NULL)", [s2]);
+  // November's salary paid on 3 Dec still settles November
+  await must("acc", "SELECT pay_salary($1,'2026-12-03','2026-11-01','neft',NULL,$2)", [bank.id, J([{ employee_id: s2, amount: 20000 }])]);
+  const ws = await one("acc", "SELECT week_start::text w FROM transactions WHERE employee_id=$1 AND category::text='salary_payment'", [s2]);
+  check("Salary payment keeps the month it pays (Nov)", ws.w === "2026-11-01", J(ws));
+  const nov = await one("acc", "SELECT net::float n FROM labour_position('2026-11-30') WHERE employee_id=$1", [s2]);
+  const dec = await one("acc", "SELECT net::float n FROM labour_position('2026-12-31') WHERE employee_id=$1", [s2]);
+  check("Owed up to end of Nov = 0 after paying Nov; up to end of Dec = Dec salary 20,000", nov.n === 0 && dec.n === 20000, J({ nov, dec }));
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) { console.log("\nFailures:\n - " + failures.join("\n - ")); }
 await pool.end();

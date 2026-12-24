@@ -84,7 +84,7 @@ You need: a Supabase account, a Vercel account, Node 18+ on your PC, and this fo
 ### Step 1 — Create a new Supabase project
 supabase.com → **New project** → name `brickweld`, region **Mumbai (ap-south-1)**, set a strong DB password → Create.
 
-### Step 2 — Create the database (run the 16 migration files in order)
+### Step 2 — Create the database (run the 17 migration files in order)
 
 **Option A — SQL Editor (no tools needed):**
 Supabase → **SQL Editor** → New query. Paste and **Run** each file in this exact order:
@@ -106,6 +106,7 @@ supabase/migrations/0013_attendance_fixes.sql
 supabase/migrations/0014_masters_machines_advances.sql
 supabase/migrations/0015_advances_opening_allowances.sql
 supabase/migrations/0016_salary_paydays_roundoff_imports.sql
+supabase/migrations/0017_salary_loss_of_pay.sql
 ```
 
 Each one should say *Success*.

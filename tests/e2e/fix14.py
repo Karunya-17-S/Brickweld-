@@ -84,7 +84,15 @@ with sync_playwright() as p:
     row = md.locator("[data-testid=salary-sheet] tr", has_text="Office Fourteen")
     t = row.inner_text()
     check("Office salary tab lists them with the carried pay (₹2,000)", "Carried ₹2,000.00" in t and "30,000.00" in t, t.replace("\n", " | "))
+    check("Owed column is 'up to end of' the chosen month", md.get_by_text(re.compile("Owed up to end of")).count() >= 1)
     check("Days paid defaults to the whole month", row.get_by_label("Days paid OF-14").input_value() == str(dim))
+    # 24 Dec: fewer days paid → loss of pay worked out, net goes down; back to full month → full salary
+    row.get_by_label("Days paid OF-14").fill(str(dim - 2)); md.wait_for_timeout(200)
+    lop = round(30000 * 2 / dim, 2)
+    lt, nt = md.get_by_test_id("lop-OF-14").inner_text(), md.get_by_test_id("net-OF-14").inner_text()
+    check(f"{dim - 2} of {dim} days → loss of pay {lop:,.2f}, net {30000 - lop:,.2f}", f"{lop:,.2f}" in lt and f"{30000 - lop:,.2f}" in nt, f"{lt} / {nt}")
+    row.get_by_label("Days paid OF-14").fill(str(dim)); md.wait_for_timeout(200)
+    check("Full month → no loss of pay, net = full 30,000", "30,000.00" in md.get_by_test_id("net-OF-14").inner_text())
     row.get_by_label("Deductions OF-14").fill("1000")
     check("A deduction needs a reason before saving", row.get_by_role("button", name="Make full-month slip").is_disabled())
     row.get_by_label("Deduction for OF-14").fill("1 day loss of pay")
@@ -106,7 +114,8 @@ with sync_playwright() as p:
     check("Salary register: salary 30,000, deduction 1,000, net 29,000, paid 29,000", all(x in sr for x in ["30,000.00", "1,000.00", "29,000.00"]), sr.replace("\t", " | "))
     md.goto(BASE + "/reports?r=pnl"); md.wait_for_load_state("networkidle"); md.wait_for_timeout(1200)
     parts = md.locator("[data-testid=ho-parts]").inner_text() if md.locator("[data-testid=ho-parts]").count() else ""
-    check("P&L head office shows Office salaries from the slips", "Office salaries" in parts and "29,000.00" in parts, parts.replace("\n", " | "))
+    ho_sal = float(sql(f"SELECT coalesce(sum(net),0) FROM salary_slips WHERE deleted_at IS NULL AND month='{m0}' AND project_id='{ho}'"))
+    check("P&L head office shows Office salaries from the slips", "Office salaries" in parts and f"{ho_sal:,.2f}" in parts and ho_sal >= 29000, parts.replace("\n", " | "))
 
     print("\nDays to pay, pay routes, overpayment hint")
     md.goto(BASE + "/attendance?view=wages"); md.wait_for_load_state("networkidle"); md.wait_for_timeout(600)

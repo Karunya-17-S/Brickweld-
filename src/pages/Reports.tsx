@@ -797,24 +797,25 @@ function WageRegister({ from, to, project, team, setCsv }: P) {
 
 function SalaryRegister({ from, to, team, setCsv }: P) {
   const m0 = from.slice(0, 7) + "-01";
-  const slips = useList("salary_slips", { select: "id,employee_id,month,monthly_salary,days_in_month,days_paid,deductions,deduction_note,net,source", gte: { month: m0 }, lte: { month: to }, order: [{ col: "month" }] });
-  const pays = useList("v_transactions", { select: "id,employee_id,amount,is_void,txn_date", eq: { category: "salary_payment" }, gte: { txn_date: m0 }, lte: { txn_date: to }, order: [{ col: "txn_date" }] });
+  const slips = useList("salary_slips", { select: "id,employee_id,month,monthly_salary,days_in_month,days_paid,lop_amount,deductions,deduction_note,net,source", gte: { month: m0 }, lte: { month: to }, order: [{ col: "month" }] });
+  const pays = useList("v_transactions", { select: "id,employee_id,amount,is_void,txn_date,week_start", eq: { category: "salary_payment" }, order: [{ col: "txn_date" }] });
   const bal = useList("v_labour_balances", { select: "employee_id,balance", eq: { wage_type: "monthly" }, order: [{ col: "employee_id" }] });
   const emps = useEmployees();
   const rows = useMemo(() => (slips.data ?? []).map(sl => {
     const e = (emps.data ?? []).find(x => x.id === sl.employee_id);
     const mk = String(sl.month).slice(0, 7);
-    const paid = (pays.data ?? []).filter(t => !t.is_void && t.employee_id === sl.employee_id && String(t.txn_date).slice(0, 7) === mk).reduce((t, x) => t + n(x.amount), 0);
+    const paid = (pays.data ?? []).filter(t => !t.is_void && t.employee_id === sl.employee_id && String(t.week_start ?? t.txn_date).slice(0, 7) === mk).reduce((t, x) => t + n(x.amount), 0);
     return { ...sl, name: e?.name ?? "", code: e?.code ?? "", team_id: e?.team_id, paid, owed: n((bal.data ?? []).find(b => b.employee_id === sl.employee_id)?.balance) } as Row;
   }).filter(r => !team || r.team_id === team), [slips.data, pays.data, bal.data, emps.data, team]);
   if (slips.isLoading || pays.isLoading || emps.isLoading) return <Loading />;
   return <div><RTable rows={rows} setCsv={setCsv} empty="No salary slips in this period"
     cols={[{ h: "Month", v: r => fmtDate(r.month).replace(/^\d+ /, "") }, { h: "Code", v: r => r.code }, { h: "Staff", v: r => r.name, bold: true },
       { h: "Monthly salary", v: r => n(r.monthly_salary), money: true, total: true }, { h: "Days paid", v: r => `${qty(r.days_paid)} / ${r.days_in_month}` },
-      { h: "Deductions", v: r => n(r.deductions), money: true, total: true }, { h: "Deduction for", v: r => r.deduction_note ?? "" },
-      { h: "Net salary", v: r => n(r.net), money: true, total: true, bold: true }, { h: "Paid in month", v: r => n(r.paid), money: true, total: true },
+      { h: "Loss of pay", v: r => n(r.lop_amount), money: true, total: true },
+      { h: "Other deductions", v: r => n(r.deductions) - n(r.lop_amount), money: true, total: true }, { h: "Deduction for", v: r => r.deduction_note ?? "" },
+      { h: "Net salary", v: r => n(r.net), money: true, total: true, bold: true }, { h: "Paid for month", v: r => n(r.paid), money: true, total: true },
       { h: "Slip", v: r => r.source === "attendance" ? "Carried from attendance" : "Salary slip" }]} />
-    <div className="px-6 py-3 text-xs text-ink-500">Office staff are paid the full monthly salary less any deductions. "Carried from attendance" rows are the pay worked out from attendance before salary slips started. Paid in month = Salary payments dated in that month. The cost is in the P&L under head office.</div></div>;
+    <div className="px-6 py-3 text-xs text-ink-500">Office staff are paid the full monthly salary, less loss of pay (salary ÷ days in the month × days not paid) and other deductions. "Carried from attendance" rows are the pay worked out from attendance before salary slips started. Paid for month = Salary payments made for that month (even if paid early next month). The cost is in the P&L under head office.</div></div>;
 }
 
 function AdvancesR({ team, detail, setCsv }: P) {
