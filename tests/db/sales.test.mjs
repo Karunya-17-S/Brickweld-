@@ -74,6 +74,14 @@ q = await one("acc", "SELECT display_status FROM v_sales_docs WHERE id=$1", [q1.
 check("Sent quote past its expiry shows Expired", q.display_status === "expired", q.display_status);
 const qB = await one("acc", "SELECT save_sales_doc(NULL,$1,$2) id", [{ doc_type: "quote", customer_id: B.id, doc_date: "2026-12-02" }, [{ name: "Painting", qty: 1, rate: 100000, gst_percent: 18 }]]);
 check("Haryana customer (06) → IGST", (await one("acc", "SELECT gst_type FROM sales_docs WHERE id=$1", [qB.id])).gst_type === "inter");
+// fix16: CGST and SGST each rounded per line (equal halves); IGST on the whole line
+const odd = [{ name: "Sand", qty: 1, rate: 7517.60, gst_percent: 18 }];
+const qa = await one("acc", "SELECT save_sales_doc(NULL,$1,$2) id", [{ doc_type: "quote", customer_id: A.id, project_id: P.id, doc_date: "2026-12-02" }, odd]);
+check("Within state: 676.58 + 676.58 = 1,353.16, total 8,870.76", J(await one("acc", "SELECT tax_amount::float t, total::float tot FROM sales_docs WHERE id=$1", [qa.id])) === J({ t: 1353.16, tot: 8870.76 }));
+const qi = await one("acc", "SELECT save_sales_doc(NULL,$1,$2) id", [{ doc_type: "quote", customer_id: B.id, project_id: P.id, doc_date: "2026-12-02" }, odd]);
+check("Other state: IGST 1,353.17, total 8,870.77", J(await one("acc", "SELECT tax_amount::float t, total::float tot FROM sales_docs WHERE id=$1", [qi.id])) === J({ t: 1353.17, tot: 8870.77 }));
+await must("acc", "SELECT save_sales_doc($1,$2,$3)", [qi.id, { customer_id: B.id, project_id: P.id, place_of_supply: "33" }, odd]);
+check("Place of supply changed to 33 → halves again (1,353.16)", J(await one("acc", "SELECT gst_type, tax_amount::float t, total::float tot FROM sales_docs WHERE id=$1", [qi.id])) === J({ gst_type: "intra", t: 1353.16, tot: 8870.76 }));
 check("Duplicate quote number blocked", await err("acc", "SELECT save_sales_doc(NULL,$1,$2)", [{ doc_type: "quote", doc_no: "qt-001", customer_id: A.id }, lines], /already used/));
 check("Supplier cannot be a customer", await err("acc", "SELECT save_sales_doc(NULL,$1,$2)", [{ doc_type: "quote", customer_id: supplier.id }, lines], /customer/));
 check("Zero quantity rejected", await err("acc", "SELECT save_sales_doc(NULL,$1,$2)", [{ doc_type: "quote", customer_id: A.id }, [{ name: "x", qty: 0, rate: 1 }]]));

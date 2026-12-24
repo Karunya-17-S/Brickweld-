@@ -123,7 +123,7 @@ export function Select({ children, ...p }: SelectHTMLAttributes<HTMLSelectElemen
 
 export function MoneyInput({ value, onChange, ...p }: { value: string | number; onChange: (v: string) => void } & Omit<InputHTMLAttributes<HTMLInputElement>, "value" | "onChange">) {
   return (
-    <div className="relative">
+    <div className="relative" data-money-input>
       <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-ink-400">₹</span>
       <input type="number" step="0.01" min="0" inputMode="decimal" {...p} value={value} onChange={e => onChange(e.target.value)} className={cx("input pl-7 text-right tabular-nums", p.className)} />
     </div>

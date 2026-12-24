@@ -36,4 +36,15 @@
   .print-area thead { display: table-header-group; }
   body { font-size: 12px; }
   .print-area { padding: 0 !important; }
+  /* paper copies show plain values: no input boxes, buttons, coloured labels or helper notes inside cells */
+  .print-area table td, .print-area table th { padding-left: 5px !important; padding-right: 5px !important; }
+  .print-area input, .print-area select, .print-area textarea {
+    border: 0 !important; background: transparent !important; box-shadow: none !important; -webkit-appearance: none; appearance: none;
+    padding: 0 !important; min-height: 0 !important; height: auto !important; color: inherit !important; }
+  .print-area input::-webkit-inner-spin-button, .print-area input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+  .print-area input::placeholder, .print-area textarea::placeholder { color: transparent !important; }
+  .print-area td button { border-color: transparent !important; background: transparent !important; box-shadow: none !important; color: inherit !important; }
+  .print-area .chip { background: none !important; border: 0 !important; box-shadow: none !important; outline: 0 !important; padding: 0 !important; color: inherit !important; font-weight: 400 !important; }
+  .print-area .cell-note { display: none !important; }
+  .print-area [data-money-input] > span { display: none !important; }
 }

@@ -6,13 +6,19 @@ export const n = (v: unknown): number => {
   const x = typeof v === "number" ? v : parseFloat(String(v ?? 0));
   return Number.isFinite(x) ? x : 0;
 };
-/** ₹1,23,456.00 */
-export const inr = (v: unknown) => `₹${inrFmt.format(n(v))}`;
+/** ₹1,23,456.00 · minus before the ₹: −₹4,375.00 */
+export const inr = (v: unknown) => { const x = n(v); return Math.round(Math.abs(x) * 100) === 0 ? "₹0.00" : `${x < 0 ? "−" : ""}₹${inrFmt.format(Math.abs(x))}`; };
 /** ₹1,23,456 */
-export const inrShort = (v: unknown) => `₹${inr0.format(n(v))}`;
+export const inrShort = (v: unknown) => { const x = n(v); return Math.round(Math.abs(x)) === 0 ? "₹0" : `${x < 0 ? "−" : ""}₹${inr0.format(Math.abs(x))}`; };
+/** "Printed 23 Dec 2026, 12:07 pm" — the same wording on every printout */
+export const printedStamp = () => { const d = new Date();
+  return `Printed ${d.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" })}, ${d.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", hour12: true }).toLowerCase()}`; };
+const cssStr = (s: string) => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, " ")}"`;
+/** Footer on every printed page: left text, then "Printed … · Page 1 of 2" on the right (CSS page margin boxes). */
+export const pageFooterCss = (left: string) => `@page{@bottom-left{content:${cssStr(left)};font:9px Arial,sans-serif;color:#555}@bottom-right{content:${cssStr(printedStamp() + " · Page ")} counter(page) " of " counter(pages);font:9px Arial,sans-serif;color:#555}}`;
 /** ₹1.2L / ₹3.4Cr for cards */
 export const inrCompact = (v: unknown) => {
-  const x = n(v), a = Math.abs(x), s = x < 0 ? "-" : "";
+  const x = n(v), a = Math.abs(x), s = x < 0 ? "−" : "";
   if (a >= 1e7) return `${s}₹${(a / 1e7).toFixed(2)}Cr`;
   if (a >= 1e5) return `${s}₹${(a / 1e5).toFixed(2)}L`;
   if (a >= 1e3) return `${s}₹${(a / 1e3).toFixed(1)}K`;

@@ -61,15 +61,18 @@ export const GST_RATES = ["0", "0.25", "3", "5", "12", "18", "28"];
 /** Same maths as the database (generated columns): amount after discount, then GST. */
 export const r2 = (v: number) => Math.round((v + Number.EPSILON) * 100) / 100;
 export const lineAmount = (l: Row) => r2(n(l.qty) * n(l.rate) * (100 - n(l.discount_percent)) / 100);
-export const lineTax = (l: Row) => r2(lineAmount(l) * n(l.gst_percent) / 100);
+/** GST on one line. Within state CGST and SGST are each rounded (so they are always equal); other state = IGST on the line. */
+export const lineTax = (l: Row, gstType?: string) => gstType === "inter" ? r2(lineAmount(l) * n(l.gst_percent) / 100) : 2 * r2(lineAmount(l) * n(l.gst_percent) / 200);
+/** The tax saved on a line (documents saved before 24 Dec 2026 keep their figures); falls back to working it out. */
+export const savedTax = (l: Row, gstType?: string) => l.tax != null && l.tax !== "" ? n(l.tax) : lineTax(l, gstType);
 
 /** GST grouped by rate (Zoho shows "CGST9 (9%)", "SGST9 (9%)" or "IGST18 (18%)"). */
-export function taxByRate(lines: Row[], gstType: string) {
+export function taxByRate(lines: Row[], gstType: string, saved = false) {
   const m = new Map<number, { rate: number; taxable: number; tax: number }>();
   for (const l of lines) {
     const rate = n(l.gst_percent); if (!rate) continue;
     const e = m.get(rate) ?? { rate, taxable: 0, tax: 0 };
-    e.taxable = r2(e.taxable + lineAmount(l)); e.tax = r2(e.tax + lineTax(l)); m.set(rate, e);
+    e.taxable = r2(e.taxable + lineAmount(l)); e.tax = r2(e.tax + (saved ? savedTax(l, gstType) : lineTax(l, gstType))); m.set(rate, e);
   }
   return [...m.values()].sort((a, b) => a.rate - b.rate).flatMap(e => gstType === "inter"
     ? [{ label: `IGST${fmtRate(e.rate)} (${fmtRate(e.rate)}%)`, amount: e.tax }]

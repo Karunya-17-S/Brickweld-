@@ -107,6 +107,7 @@ supabase/migrations/0014_masters_machines_advances.sql
 supabase/migrations/0015_advances_opening_allowances.sql
 supabase/migrations/0016_salary_paydays_roundoff_imports.sql
 supabase/migrations/0017_salary_loss_of_pay.sql
+supabase/migrations/0018_gst_halves_po_roundoff_carried_salary.sql
 ```
 
 Each one should say *Success*.

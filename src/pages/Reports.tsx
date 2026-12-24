@@ -125,7 +125,7 @@ export function ReportsPage() {
           <button className="btn-secondary" onClick={() => window.print()}><Printer className="h-4 w-4" /> Print / PDF</button>
         </div>
         <div className="p-6 print:p-0">
-          <div className="rounded-lg border border-slate-200 bg-white print:border-0">
+          <div className="rounded-lg border border-slate-200 bg-white print:border-0" data-print-title={`${def.label} · ${needsRange ? (from === "2000-01-01" ? "All time" : `${fmtDate(from)} to ${fmtDate(to)}`) : `As on ${fmtDate(todayISO())}`}`}>
             <div className="border-b border-slate-200 px-6 py-5 text-center">
               <div className="text-xs font-semibold uppercase tracking-wider text-ink-500">{brand.name}</div>
               <div className="mt-1 text-xl font-semibold">{def.label}</div>
@@ -156,7 +156,6 @@ export function ReportsPage() {
               {key === "materials" && <MaterialsR {...props} />}
             </div>
           </div>
-          <div className="mt-2 text-right text-xs text-ink-400">Generated {new Date().toLocaleString("en-IN")}</div>
         </div>
       </div>
     </div>
@@ -180,7 +179,19 @@ type P = { from: string; to: string; project: string; party: string; account: st
   customer: string; basis: "invoiced" | "received"; gstMode: "excl" | "incl"; setCsv: (c: { headers: string[]; rows: (string | number | null)[][] } | null) => void };
 
 // ---- generic report table -------------------------------------------------
-interface RCol { h: string; v: (r: Row) => string | number | null | undefined; money?: boolean; num?: boolean; total?: boolean; bold?: boolean; cls?: (r: Row) => string | undefined }
+/** Shorter column headings on paper so tables fit A4 without headings wrapping (screen keeps the full words). */
+const SHORT: Record<string, string> = {
+  "Opening balance": "Opening", "Closing balance": "Closing", "Advance to recover": "Adv. to recover", "Sites (days · wages)": "Sites",
+  "Allowances": "Allow.", "Deductions": "Deduct.", "Taxable value": "Taxable", "Invoice number": "Invoice no", "Invoice date": "Date",
+  "Supplier invoice no.": "Supp. inv no", "Place of supply": "POS", "Customer GSTIN": "GSTIN", "Supplier GSTIN": "GSTIN", "Round off / adj.": "Round off",
+  "Transport & allowances": "Transport", "Other expenses": "Other exp.", "Contract value": "Contract", "Sales (invoiced, excl. GST)": "Sales (excl. GST)",
+  "Labour (wages)": "Labour", "Profit / loss": "Profit", "Recovered in period": "Recovered", "Given in period": "Given",
+};
+export function PrintHead({ h, ph }: { h: string; ph?: string }) {
+  const p = ph ?? SHORT[h];
+  return p && p !== h ? <><span className="print:hidden">{h}</span><span className="hidden print:inline">{p}</span></> : <>{h}</>;
+}
+interface RCol { h: string; ph?: string; v: (r: Row) => string | number | null | undefined; money?: boolean; num?: boolean; total?: boolean; bold?: boolean; cls?: (r: Row) => string | undefined }
 function RTable({ cols, rows, setCsv, empty = "No data for this period", footer, rowCls }: { cols: RCol[]; rows: Row[]; setCsv: P["setCsv"]; empty?: string; footer?: ReactNode; rowCls?: (r: Row) => string | undefined }) {
   const sig = JSON.stringify([cols.map(c => c.h), rows]);
   useEffect(() => { setCsv({ headers: cols.map(c => c.h), rows: rows.map(r => cols.map(c => { const v = c.v(r); return v === undefined ? null : v; })) }); },
@@ -191,10 +202,10 @@ function RTable({ cols, rows, setCsv, empty = "No data for this period", footer,
   return (
     <div className="overflow-x-auto print:overflow-visible">
     <table className="w-full text-[13px] print:text-[11px] [&_td]:px-3 [&_th]:px-3">
-      <thead><tr className="bg-slate-50">{cols.map(c => <th key={c.h} className={cx("th", right(c) && "text-right")}>{c.h}</th>)}</tr></thead>
+      <thead><tr className="bg-slate-50">{cols.map(c => <th key={c.h} className={cx("th", right(c) && "text-right")}><PrintHead h={c.h} ph={c.ph} /></th>)}</tr></thead>
       <tbody>{rows.map((r, i) => (
         <tr key={i} className={cx("border-t border-slate-100 break-inside-avoid", rowCls?.(r))}>
-          {cols.map(c => { const v = c.v(r); return <td key={c.h} className={cx("px-4 py-2", right(c) && "whitespace-nowrap text-right tabular-nums", c.bold && "font-semibold", c.cls?.(r))}>{c.money ? (v === null || v === undefined || v === "" ? "" : inr(v as number)) : c.num ? qty(v as number) : (v ?? "")}</td>; })}
+          {cols.map(c => { const v = c.v(r); return <td key={c.h} className={cx("px-4 py-2", (right(c) || c.h === "Date") && "whitespace-nowrap", right(c) && "text-right tabular-nums", c.bold && "font-semibold", c.cls?.(r))}>{c.money ? (v === null || v === undefined || v === "" ? "" : inr(v as number)) : c.num ? qty(v as number) : (v ?? "")}</td>; })}
         </tr>))}
       </tbody>
       {cols.some(c => c.total) && <tfoot><tr className="border-t-2 border-slate-300 bg-slate-50 font-semibold">{cols.map((c, i) => (
@@ -316,7 +327,7 @@ function PnL({ from, to, basis, gstMode: gm, setCsv }: P) {
           ? <>Income is invoices dated in the period (sent, not void; drafts left out){gstMode === "excl" ? ", without GST — GST collected belongs to the government. Costs are also without the GST you can claim back" : ", with GST"}. </>
           : <>Income is money received from customers in the period (incl. TDS deducted by them; including GST). </>}
           Material and contractor costs are bills dated in the period (including retention).
-          {noSiteSales.length > 0 && <div className="mt-2 rounded-md bg-red-50 px-3 py-2 font-medium text-red-700">{noSiteSales.length} invoice(s) worth {inr(noSiteAmt)} have no project, so their sales show under Head office instead of the site ({noSiteSales.map(d => d.doc_no).slice(0, 8).join(", ")}{noSiteSales.length > 8 ? "…" : ""}). Open each in Sales → Invoices → Edit and choose the project.</div>} Labour is wages earned from attendance (split by site when a worker works at two sites in a day); transport and other allowances are shown separately. MD investment, drawings and transfers are not income or cost.</div>
+          {noSiteSales.length > 0 && <div className="no-print mt-2 rounded-md bg-red-50 px-3 py-2 font-medium text-red-700">{noSiteSales.length} invoice(s) worth {inr(noSiteAmt)} have no project, so their sales show under Head office instead of the site ({noSiteSales.map(d => d.doc_no).slice(0, 8).join(", ")}{noSiteSales.length > 8 ? "…" : ""}). Open each in Sales → Invoices → Edit and choose the project.</div>} Labour is wages earned from attendance (split by site when a worker works at two sites in a day); transport and other allowances are shown separately. MD investment, drawings and transfers are not income or cost.</div>
       </div>
       </div>
     </div>

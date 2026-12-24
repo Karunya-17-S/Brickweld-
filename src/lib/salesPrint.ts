@@ -1,13 +1,17 @@
 // Printable / PDF layout for quotes, sales orders and invoices (Zoho Books "Standard" style)
 // and for payment receipts. Used both for the on-screen preview (iframe) and Print / PDF.
-import { fmtDate, inr, n, qty } from "./format";
+import { fmtDate, inr, n, pageFooterCss, qty } from "./format";
 import type { Row } from "./data";
-import { amountInWords, DOC_PRINT_TITLE, lineAmount, lineTax, r2, stateLabel, STATUS_LABEL, taxByRate, termsLabel, type DocType } from "./sales";
+import { amountInWords, DOC_PRINT_TITLE, lineAmount, savedTax, r2, stateLabel, STATUS_LABEL, taxByRate, termsLabel, type DocType } from "./sales";
 
 const esc = (s: unknown) => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
 const br = (s: unknown) => esc(s).replace(/\n/g, "<br>");
 const num2 = (v: unknown) => new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n(v));
 const fmtR = (v: number) => String(Math.round(v * 100) / 100);
+/** ₹ on every money figure in the totals box (minus before the ₹) */
+const rs = (v: unknown) => { const x = n(v); return `${x < -0.004 ? "−" : ""}₹${num2(Math.abs(x))}`; };
+/** The saved terms often start with their own "Terms & Conditions" line — drop it so the heading prints once. */
+export const cleanTerms = (t: unknown) => String(t ?? "").replace(/^\s*(terms\s*(&|and)\s*conditions?|t\s*&\s*c)\s*[:\-–]?\s*(\r?\n|$)/i, "").trim();
 
 const CSS = `
   *{box-sizing:border-box} body{font-family:"Times New Roman",Times,serif;color:#000;margin:0;padding:24px;font-size:12px;background:#fff}
@@ -29,7 +33,7 @@ const CSS = `
   .items td,.items th{overflow-wrap:anywhere;padding-left:4px;padding-right:4px}.items td.r,.items th.r,.items td.nw{overflow-wrap:normal;white-space:nowrap}
   .items td.num,.items td.r{font-size:11px}.hsn{font-size:10.5px}.unit{font-size:11px;overflow-wrap:normal !important;word-break:normal}
   @page{size:A4;margin:10mm}
-  .items tr,.foot,.sign{page-break-inside:avoid;break-inside:avoid}
+  .items tr,.foot,.foot tr,.foot td,.sign{page-break-inside:avoid;break-inside:avoid}
   @media print{.page{max-width:100%}}
   @media screen and (max-width:620px){body{padding:8px}.hdr td{padding:8px}.logo .box{height:70px}.logo img{max-height:70px}.hdr td.title{font-size:15px !important;white-space:normal !important;width:auto !important;overflow-wrap:anywhere}.hdr td.title .small{white-space:normal !important}.co b{font-size:14px}}
   .foot{border-top:1px solid #000}.foot>tbody>tr>td{padding:0}
@@ -54,6 +58,8 @@ export function signBlock(c: Row, align: "center" | "right") {
   </div>`;
 }
 
+const DOC_LABEL_SHORT: Record<DocType, string> = { quote: "Quote", sales_order: "Sales order", invoice: "Invoice" };
+
 export interface PrintCtx { doc: Row; items: Row[]; company: Row; customer?: Row | null; preview?: boolean }
 
 function companyBlock(c: Row) {
@@ -69,17 +75,17 @@ export function salesDocHtml({ doc, items, company, customer, preview }: PrintCt
   const taxCols = !anyTax ? "" : inter ? `<th class="c" colspan="2">IGST</th>` : `<th class="c" colspan="2">CGST</th><th class="c" colspan="2">SGST</th>`;
   const taxSub = !anyTax ? "" : inter ? `<th class="c">%</th><th class="r">Amt</th>` : `<th class="c">%</th><th class="r">Amt</th><th class="c">%</th><th class="r">Amt</th>`;
   // column widths (A4): the item column takes what is left, so long descriptions wrap instead of pushing columns off the page
-  const taxW = !anyTax ? "" : inter ? `<col style="width:36px"><col style="width:80px">` : `<col style="width:34px"><col style="width:68px"><col style="width:34px"><col style="width:68px">`;
-  const cols = `<colgroup><col style="width:34px"><col><col style="width:54px"><col style="width:50px"><col style="width:48px"><col style="width:76px">${anyDisc ? `<col style="width:40px">` : ""}${taxW}<col style="width:88px"></colgroup>`;
+  const taxW = !anyTax ? "" : inter ? `<col style="width:32px"><col style="width:70px">` : `<col style="width:30px"><col style="width:62px"><col style="width:30px"><col style="width:62px">`;
+  const cols = `<colgroup><col style="width:34px"><col><col style="width:50px"><col style="width:40px"><col style="width:42px"><col style="width:68px">${anyDisc ? `<col style="width:36px">` : ""}${taxW}<col style="width:80px"></colgroup>`;
   const rows = items.map((i, k) => {
-    const amt = lineAmount(i), tax = lineTax(i), g = n(i.gst_percent);
+    const amt = lineAmount(i), tax = savedTax(i, doc.gst_type), g = n(i.gst_percent);
     const tcells = !anyTax ? "" : inter ? `<td class="c nw">${fmtR(g)}%</td><td class="r">${num2(tax)}</td>`
       : `<td class="c nw">${fmtR(g / 2)}%</td><td class="r">${num2(r2(tax / 2))}</td><td class="c nw">${fmtR(g / 2)}%</td><td class="r">${num2(r2(tax - r2(tax / 2)))}</td>`;
     return `<tr><td class="c">${k + 1}</td><td>${esc(i.name)}${i.description ? `<div class="desc">${esc(i.description)}</div>` : ""}</td>
       <td class="c hsn">${esc(i.hsn ?? "")}</td><td class="c unit">${esc(i.unit ?? "")}</td><td class="r">${qty(i.qty)}</td><td class="r">${num2(i.rate)}</td>
       ${anyDisc ? `<td class="r">${n(i.discount_percent) ? fmtR(n(i.discount_percent)) + "%" : ""}</td>` : ""}${tcells}<td class="r">${num2(amt)}</td></tr>`;
   }).join("");
-  const taxes = taxByRate(items, doc.gst_type).map(x => `<tr><td class="r">${esc(x.label)}</td><td class="r">${num2(x.amount)}</td></tr>`).join("");
+  const taxes = taxByRate(items, doc.gst_type, true).map(x => `<tr><td class="r">${esc(x.label)}</td><td class="r">${rs(x.amount)}</td></tr>`).join("");
   const isInv = t === "invoice";
   const paid = n(doc.paid);
   const info: [string, string][] = t === "invoice"
@@ -96,7 +102,10 @@ export function salesDocHtml({ doc, items, company, customer, preview }: PrintCt
     company.bank_account_no && `A/c No: ${esc(company.bank_account_no)}`, company.bank_ifsc && `IFSC: ${esc(company.bank_ifsc)}`,
     company.bank_branch && `Branch: ${esc(company.bank_branch)}`, company.upi_id && `UPI: ${esc(company.upi_id)}`].filter(Boolean).join("<br>");
   const custName = customer?.name ?? doc.customer_name;
-  return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(doc.doc_no)}</title><style>${CSS}</style></head><body>
+  // Terms & Conditions print on quotes and sales orders; an invoice prints the bank details instead
+  const terms = isInv ? "" : cleanTerms(doc.terms);
+  const foot = `${(company.company_name ?? "").toUpperCase()} · ${DOC_LABEL_SHORT[t]} ${doc.doc_no ?? ""}`;
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(doc.doc_no)}</title><style>${CSS}${preview ? "" : pageFooterCss(foot)}</style></head><body>
   <div class="page">
     ${preview && ribbonState ? `<div class="ribbon ${ribbonState === "paid" ? "paid" : ribbonState === "overdue" ? "overdue" : ribbonState === "void" ? "void" : ""}">${esc(STATUS_LABEL[ribbonState] ?? ribbonState)}</div>` : ""}
     <table class="hdr"><tr>${companyBlock(company)}<td class="title">${DOC_PRINT_TITLE[t]}</td></tr></table>
@@ -112,13 +121,13 @@ export function salesDocHtml({ doc, items, company, customer, preview }: PrintCt
         <div>Total In Words</div><div><i>${esc(amountInWords(doc.total))}</i></div>
         ${doc.customer_notes ? `<div style="margin-top:10px">Notes</div><div class="muted" style="white-space:pre-wrap">${esc(doc.customer_notes)}</div>` : ""}
         ${bank && isInv ? `<div style="margin-top:10px"><b>Bank details</b><br>${bank}</div>` : ""}
-        ${doc.terms ? `<div style="margin-top:10px">Terms &amp; Conditions</div><div class="muted small" style="white-space:pre-wrap">${esc(doc.terms)}</div>` : ""}
+        ${terms ? `<div style="margin-top:10px">Terms &amp; Conditions</div><div class="muted small" style="white-space:pre-wrap">${esc(terms)}</div>` : ""}
       </td><td style="padding:0">
-        <table class="tot"><tr><td class="r">Sub Total</td><td class="r">${num2(doc.subtotal)}</td></tr>${taxes}
-          ${n(doc.adjustment) ? `<tr><td class="r">${esc(doc.adjustment_label || "Adjustment")}</td><td class="r">${num2(doc.adjustment)}</td></tr>` : ""}
-          <tr class="big"><td class="r">Total</td><td class="r">₹${num2(doc.total)}</td></tr>
-          ${isInv && paid > 0 ? `<tr><td class="r">Payment Made</td><td class="r" style="color:#c00">(-) ${num2(paid)}</td></tr>` : ""}
-          ${isInv && doc.status !== "draft" ? `<tr class="big"><td class="r">Balance Due</td><td class="r">₹${num2(n(doc.total) - paid)}</td></tr>` : ""}
+        <table class="tot"><tr><td class="r">Sub Total</td><td class="r">${rs(doc.subtotal)}</td></tr>${taxes}
+          ${n(doc.adjustment) ? `<tr><td class="r">${esc(doc.adjustment_label || "Adjustment")}</td><td class="r">${rs(doc.adjustment)}</td></tr>` : ""}
+          <tr class="big"><td class="r">Total</td><td class="r">${rs(doc.total)}</td></tr>
+          ${isInv && paid > 0 ? `<tr><td class="r">Payment Made</td><td class="r" style="color:#c00">(−) ${rs(paid)}</td></tr>` : ""}
+          ${isInv && doc.status !== "draft" ? `<tr class="big"><td class="r">Balance Due</td><td class="r">${rs(n(doc.total) - paid)}</td></tr>` : ""}
         </table>
         ${signBlock(company, "center")}
       </td></tr></table>
@@ -130,7 +139,7 @@ export function salesDocHtml({ doc, items, company, customer, preview }: PrintCt
 export function paymentReceiptHtml({ txn, allocs, company, customer, preview }: { txn: Row; allocs: Row[]; company: Row; customer?: Row | null; preview?: boolean }) {
   const used = allocs.reduce((s, a) => s + n(a.amount), 0);
   const excess = n(txn.amount) + n(txn.tds_amount) - used;
-  return `<!doctype html><html><head><meta charset="utf-8"><title>Payment ${esc(txn.txn_no)}</title><style>${CSS}
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Payment ${esc(txn.txn_no)}</title><style>${CSS}${preview ? "" : pageFooterCss(`${(company.company_name ?? "").toUpperCase()} · Payment receipt ${txn.txn_no ?? ""}`)}
     .pr td{padding:6px 12px}.amt{background:#78ae54;color:#fff;text-align:center;padding:18px;width:220px}</style></head><body>
   <div class="page">
     <table class="hdr"><tr>${companyBlock(company)}<td class="title">PAYMENT RECEIPT</td></tr></table>
@@ -158,7 +167,7 @@ export function statementHtml({ company, customer, from, to, opening, lines }: {
   const rows = lines.map(l => { bal = r2(bal + n(l.debit) - n(l.credit));
     return `<tr><td>${fmtDate(l.date)}</td><td>${esc(l.type)}</td><td>${esc(l.ref)}</td><td>${esc(l.details ?? "")}</td><td class="r">${n(l.debit) ? num2(l.debit) : ""}</td><td class="r">${n(l.credit) ? num2(l.credit) : ""}</td><td class="r">${num2(bal)}</td></tr>`; }).join("");
   const inv = lines.reduce((s, l) => s + n(l.debit), 0), rec = lines.reduce((s, l) => s + n(l.credit), 0);
-  return `<!doctype html><html><head><meta charset="utf-8"><title>Statement ${esc(customer.name)}</title><style>${CSS}</style></head><body>
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Statement ${esc(customer.name)}</title><style>${CSS}${pageFooterCss(`${(company.company_name ?? "").toUpperCase()} · Statement · ${customer.name ?? ""}`)}</style></head><body>
   <div class="page">
     <table class="hdr"><tr>${companyBlock(company)}<td class="title" style="font-size:19px;white-space:normal;width:32%;line-height:1.2">STATEMENT OF ACCOUNTS<div class="small" style="font-size:12px">${fmtDate(from)} To ${fmtDate(to)}</div></td></tr></table>
     <table class="grid"><tr><td class="half" style="padding:10px 12px"><div class="muted">To</div><div style="color:#1f5fbf">${esc(customer.name)}</div>${br(customer.address)}${customer.gstin ? `<br>GSTIN ${esc(customer.gstin)}` : ""}</td>

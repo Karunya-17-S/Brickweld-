@@ -104,7 +104,9 @@ export function Layout() {
 export function useBrand() {
   const q = useList("company_settings", { select: "id,company_name,logo_data", order: [{ col: "id" }] });
   const r = q.data?.[0];
-  return { name: (r?.company_name as string)?.trim() || "Brickweld", logo: (r?.logo_data as string) || null };
+  const name = (r?.company_name as string)?.trim() || "Brickweld";
+  if (typeof document !== "undefined") document.documentElement.dataset.company = name;   // printed in the page footer
+  return { name, logo: (r?.logo_data as string) || null };
 }
 function BrandMark({ name, logo }: { name: string; logo: string | null }) {
   return logo

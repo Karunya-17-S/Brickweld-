@@ -33,6 +33,13 @@ export function GstTypeSelect({ value, onChange, className, disabled }: { value:
   );
 }
 
+const r2 = (v: number) => Math.round((v + Number.EPSILON) * 100) / 100;
+/** GST on one line, as the database works it out: within state CGST and SGST are each rounded (always equal); other state = IGST. */
+export function lineGst(amount: number, gstPercent: number, type: GstType | string | null | undefined) {
+  const a = r2(n(amount)), g = n(gstPercent);
+  return type === "inter" ? r2(a * g / 100) : 2 * r2(a * g / 200);
+}
+
 /** Split of a GST amount for display. */
 export function gstSplit(tax: number, type: GstType | string | null | undefined) {
   const t = n(tax);

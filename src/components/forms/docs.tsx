@@ -1,4 +1,4 @@
-import { GstTypeSelect, GstLines, gstTypeFor, useCompanyGstin, type GstType } from "@/components/gst";
+import { GstTypeSelect, GstLines, gstTypeFor, lineGst, useCompanyGstin, type GstType } from "@/components/gst";
 import { useEffect, useMemo, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { Modal, Field, Input, Textarea, MoneyInput, Select, Spinner } from "../ui";
@@ -18,6 +18,8 @@ function Footer({ onClose, busy, disabled, label = "Save" }: { onClose: () => vo
 const th = "px-2 py-1.5 text-left text-[11px] font-semibold uppercase tracking-wide text-ink-500";
 
 // ---------------- Indent (material request) ----------------
+const r2 = (v: number) => Math.round((v + Number.EPSILON) * 100) / 100;
+
 export function IndentForm({ open, onClose, initial, projectId }: Base & { initial?: Row; projectId?: string }) {
   const [h, setH] = useState<Row>({});
   const [items, setItems] = useState<Row[]>([]);
@@ -82,24 +84,30 @@ export function POForm({ open, onClose, initial, fromIndent }: Base & { initial?
   useEffect(() => {
     if (!open) return;
     if (initial?.id) {
-      setH({ project_id: initial.project_id, supplier_id: initial.supplier_id, po_date: initial.po_date, expected_date: initial.expected_date ?? "", terms: initial.terms ?? "", notes: initial.notes ?? "", request_id: initial.request_id ?? "" });
+      setH({ project_id: initial.project_id, supplier_id: initial.supplier_id, po_date: initial.po_date, expected_date: initial.expected_date ?? "", terms: initial.terms ?? "", notes: initial.notes ?? "", request_id: initial.request_id ?? "",
+        ro_auto: initial.round_off_auto === true, round_off: initial.round_off_auto === true ? "" : String(n(initial.round_off)) });
       fetchAll("po_items", { eq: { po_id: initial.id }, order: [{ col: "sort_order" }] }).then(r => setItems(r.map(x => ({ ...x, qty: String(x.qty), rate: String(x.rate), gst_percent: String(x.gst_percent) }))));
     } else {
-      setH({ project_id: fromIndent?.project_id ?? "", supplier_id: "", po_date: todayISO(), expected_date: fromIndent?.required_by ?? "", terms: "Delivery at site. Payment within 30 days of delivery.", notes: "", request_id: fromIndent?.id ?? "" });
+      setH({ project_id: fromIndent?.project_id ?? "", supplier_id: "", po_date: todayISO(), expected_date: fromIndent?.required_by ?? "", terms: "Delivery at site. Payment within 30 days of delivery.", notes: "", request_id: fromIndent?.id ?? "", ro_auto: true, round_off: "" });
       if (fromIndent?.id) fetchAll("material_request_items", { eq: { request_id: fromIndent.id } }).then(r => setItems(r.map(x => ({ material_name: x.material_name, unit: x.unit, qty: String(x.qty), rate: "", gst_percent: "18" }))));
       else setItems([{ material_name: "", unit: "bag", qty: "", rate: "", gst_percent: "18" }]);
     }
   }, [open, initial, fromIndent]);
   const totals = useMemo(() => {
-    const sub = items.reduce((s, i) => s + n(i.qty) * n(i.rate), 0);
-    const tax = items.reduce((s, i) => s + n(i.qty) * n(i.rate) * n(i.gst_percent) / 100, 0);
-    return { sub, tax, total: sub + tax };
-  }, [items]);
+    const sub = r2(items.reduce((s, i) => s + r2(n(i.qty) * n(i.rate)), 0));
+    const tax = r2(items.reduce((s, i) => s + lineGst(n(i.qty) * n(i.rate), n(i.gst_percent), gstType), 0));
+    const pre = r2(sub + tax);
+    // round off: to the whole rupee by default, or typed (at most ₹10)
+    const ro = h.ro_auto !== false ? r2(Math.round(pre) - pre) : n(h.round_off);
+    return { sub, tax, ro, total: r2(pre + ro) };
+  }, [items, gstType, h.ro_auto, h.round_off]);
+  const roBad = h.ro_auto === false && Math.abs(n(h.round_off)) > 10;
   const save = useAction(() => rpc<string>("save_purchase_order_gst", {
-    p_id: initial?.id ?? null, p_header: { ...h, gst_type: gstType },
+    p_id: initial?.id ?? null, p_header: { project_id: h.project_id, supplier_id: h.supplier_id, po_date: h.po_date, expected_date: h.expected_date, terms: h.terms, notes: h.notes, request_id: h.request_id,
+      gst_type: gstType, round_off: h.ro_auto !== false ? "" : String(n(h.round_off)) },
     p_items: items.filter(i => i.material_name && n(i.qty) > 0).map(i => ({ id: i.id ?? null, material_name: i.material_name, unit: i.unit, qty: n(i.qty), rate: n(i.rate), gst_percent: n(i.gst_percent) })),
   }), initial ? "Purchase order updated" : "Purchase order created");
-  const ok = h.project_id && h.supplier_id && items.some(i => i.material_name && n(i.qty) > 0) && items.every(i => !i.material_name || n(i.rate) >= 0);
+  const ok = h.project_id && h.supplier_id && items.some(i => i.material_name && n(i.qty) > 0) && items.every(i => !i.material_name || n(i.rate) >= 0) && !roBad;
   const set = (i: number, k: string, v: string) => setItems(items.map((x, j) => j === i ? { ...x, [k]: v } : x));
   return (
     <Modal open={open} onClose={onClose} width="max-w-5xl" title={initial ? `Edit ${initial.po_no}` : fromIndent ? `Purchase order from ${fromIndent.req_no}` : "New purchase order"} footer={<Footer onClose={onClose} busy={save.isPending} disabled={!ok} />}>
@@ -124,7 +132,7 @@ export function POForm({ open, onClose, initial, fromIndent }: Base & { initial?
                   <td className="p-1.5"><Input type="number" step="any" min="0" value={it.qty ?? ""} onChange={e => set(i, "qty", e.target.value)} className="text-right" /></td>
                   <td className="p-1.5"><MoneyInput value={it.rate ?? ""} onChange={v => set(i, "rate", v)} /></td>
                   <td className="p-1.5"><Select value={it.gst_percent ?? "0"} onChange={e => set(i, "gst_percent", e.target.value)}>{["0", "5", "12", "18", "28"].map(g => <option key={g} value={g}>{g}%</option>)}</Select></td>
-                  <td className="p-1.5 text-right text-sm tabular-nums">{inr(n(it.qty) * n(it.rate) * (1 + n(it.gst_percent) / 100))}</td>
+                  <td className="p-1.5 text-right text-sm tabular-nums">{inr(r2(n(it.qty) * n(it.rate)) + lineGst(n(it.qty) * n(it.rate), n(it.gst_percent), gstType))}</td>
                   <td className="p-1.5 text-center"><button type="button" onClick={() => setItems(items.filter((_, j) => j !== i))} className="text-ink-400 hover:text-red-600" aria-label="Remove"><Trash2 className="h-4 w-4" /></button></td>
                 </tr>
               ))}
@@ -138,7 +146,13 @@ export function POForm({ open, onClose, initial, fromIndent }: Base & { initial?
             <div className="w-64 space-y-1 text-sm">
               <div className="flex justify-between"><span className="text-ink-500">Sub total</span><span className="tabular-nums">{inr(totals.sub)}</span></div>
               <GstLines tax={totals.tax} type={gstType} />
-              <div className="flex justify-between border-t border-slate-200 pt-1 font-semibold"><span>Total</span><span className="tabular-nums">{inr(totals.total)}</span></div>
+              <div className="flex items-center justify-between gap-2">
+                <label className="flex items-center gap-1 text-ink-500"><input type="checkbox" checked={h.ro_auto !== false} onChange={e => setH({ ...h, ro_auto: e.target.checked, round_off: e.target.checked ? "" : String(totals.ro) })} /> Round off</label>
+                {h.ro_auto !== false ? <span className="tabular-nums" data-testid="po-round-off">{inr(totals.ro)}</span>
+                  : <MoneyInput aria-label="Round off" className={`w-28 py-1 ${roBad ? "border-red-400" : ""}`} value={h.round_off ?? ""} onChange={v => setH({ ...h, round_off: v })} />}
+              </div>
+              {roBad && <div className="text-[11px] text-red-600">At most ₹10 either way.</div>}
+              <div className="flex justify-between border-t border-slate-200 pt-1 font-semibold"><span>Total</span><span className="tabular-nums" data-testid="po-total">{inr(totals.total)}</span></div>
             </div>
           </div>
         </div>
@@ -349,8 +363,8 @@ export function BillForm({ open, onClose, initial, billType = "contractor", work
     if (gstTouched || !billParty) return;
     setGstType(gstTypeFor(companyGstin, (allParties.data ?? []).find(x => x.id === billParty)?.gstin));
   }, [billParty, companyGstin, allParties.data, gstTouched]);
-  const sub = items.reduce((s, i) => s + n(i.qty) * n(i.rate), 0);
-  const tax = items.reduce((s, i) => s + n(i.qty) * n(i.rate) * n(i.gst_percent) / 100, 0);
+  const sub = r2(items.reduce((s, i) => s + r2(n(i.qty) * n(i.rate)), 0));
+  const tax = r2(items.reduce((s, i) => s + lineGst(n(i.qty) * n(i.rate), n(i.gst_percent), gstType), 0));
   const retention = wo ? Math.round((sub + tax) * n(wo.retention_percent)) / 100 : 0;
   const pre = Math.round((sub + tax - retention - n(h.other_deductions)) * 100) / 100;
   // round off after tax: to the whole rupee by default, or what the supplier / bank actually rounded to (at most ₹10)
@@ -401,7 +415,7 @@ export function BillForm({ open, onClose, initial, billType = "contractor", work
                   <td className="p-1.5"><Input type="number" step="any" min="0" value={it.qty ?? ""} onChange={e => set(i, "qty", e.target.value)} className="text-right" /></td>
                   <td className="p-1.5"><MoneyInput value={it.rate ?? ""} onChange={v => set(i, "rate", v)} /></td>
                   <td className="p-1.5"><Select value={it.gst_percent ?? "0"} onChange={e => set(i, "gst_percent", e.target.value)}>{["0", "5", "12", "18", "28"].map(g => <option key={g} value={g}>{g}%</option>)}</Select></td>
-                  <td className="p-1.5 text-right text-sm tabular-nums">{inr(n(it.qty) * n(it.rate) * (1 + n(it.gst_percent) / 100))}</td>
+                  <td className="p-1.5 text-right text-sm tabular-nums">{inr(r2(n(it.qty) * n(it.rate)) + lineGst(n(it.qty) * n(it.rate), n(it.gst_percent), gstType))}</td>
                   <td className="p-1.5 text-center"><button type="button" onClick={() => setItems(items.filter((_, j) => j !== i))} className="text-ink-400 hover:text-red-600" aria-label="Remove"><Trash2 className="h-4 w-4" /></button></td>
                 </tr>
               ))}

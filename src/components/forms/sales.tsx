@@ -111,10 +111,10 @@ function SalesDocFormInner({ open, onClose, docType = "invoice", initial, prefil
   }, [open, initial, prefill]);
 
   const sub = r2(lines.reduce((s, l) => s + lineAmount(l), 0));
-  const tax = r2(lines.reduce((s, l) => s + lineTax(l), 0));
+  const gstType = (f.place_of_supply || companyState) !== companyState ? "inter" : "intra";
+  const tax = r2(lines.reduce((s, l) => s + lineTax(l, gstType), 0));
   const adj = n(f.adjustment);
   const total = r2(sub + tax + adj);
-  const gstType = (f.place_of_supply || companyState) !== companyState ? "inter" : "intra";
   const taxes = taxByRate(lines, gstType);
   const setLine = (k: number, patch: Partial<Line>) => setLines(ls => ls.map((l, i) => i === k ? { ...l, ...patch } : l));
   /** Choosing a saved item fills its name, description, SAC/HSN, unit, rate and GST. */

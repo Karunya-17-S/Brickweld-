@@ -65,9 +65,13 @@ export function AttendancePage() {
   const [imp, setImp] = useState(false);
   const setSort = (v: WorkerSort) => { setSortState(v); saveWorkerSort(v); };
 
+  const viewLabel = view === "month" ? "Monthly register" : view === "salary" ? "Office salary" : view === "wages" ? "Wages & payments" : "Weekly attendance";
+  const period = view === "month" || view === "salary" ? fmtDate(`${month}-01`).replace(/^\d+ /, "") : `Week of ${fmtDate(week)} – ${fmtDate(addDays(week, 6))}`;
+  const siteLabel = view === "sheet" ? (projectsQ.data ?? []).find(p => p.id === projectId)?.name : view !== "salary" && filterProject ? (projectsQ.data ?? []).find(p => p.id === filterProject)?.name : "";
   return (
-    <div>
-      <PageHeader title="Attendance" subtitle={view === "month" || view === "salary" ? undefined : `Week of ${fmtDate(week)} – ${fmtDate(addDays(week, 6))}`}
+    <div data-print-title={[viewLabel, period, siteLabel].filter(Boolean).join(" · ")}>
+      <PageHeader title={<><span className="print:hidden">Attendance</span><span className="hidden print:inline">{viewLabel}</span></>}
+        subtitle={[period, siteLabel].filter(Boolean).join(" · ")}
         actions={<>
           {view === "sheet" && <button className="btn-secondary" onClick={() => setImp(true)}><Upload className="h-4 w-4" /> Import CSV</button>}
           <button className="btn-secondary" onClick={() => window.print()}><Printer className="h-4 w-4" /> Print</button></>}>
@@ -200,11 +204,11 @@ function WeekSheet({ week, projectId, teamId, rules, sort, setSort }: { week: st
                                     : n(day.day_value) === 0 ? "border-red-200 bg-red-50 text-red-600"
                                     : !atHere ? "border-slate-200 bg-slate-100 text-ink-600"
                                     : list2.length > 1 || n(day.day_value) > 1 ? "border-violet-200 bg-violet-50 text-violet-700" : "border-emerald-200 bg-emerald-50 text-emerald-700")}>
-                                {!day ? "+" : <>
+                                {!day ? <span className="print:hidden">+</span> : <>
                                   <div className="text-[15px] leading-tight">{markOf(day)}</div>
                                   {/* absent / leave is not work at a site, so no site name under it */}
                                   {list2.filter(e => !e.is_leave && n(e.day_value) > 0).map(e => (
-                                    <div key={e.id} className={cx("truncate text-[10px] font-normal leading-tight", e.project_id === projectId ? "font-medium" : "opacity-80")}>
+                                    <div key={e.id} className={cx("cell-note truncate text-[10px] font-normal leading-tight", e.project_id === projectId ? "font-medium" : "opacity-80")}>
                                       {list2.length > 1 && <>{markOf(e)} </>}{site.name(e.project_id)}
                                     </div>
                                   ))}
@@ -527,15 +531,15 @@ function WageSheet({ week, projectId, teamId, sort }: { week: string; projectId:
                                     {(r.days as (number | null)[]).map((v, i) => <td key={i} className="td py-2 text-center tabular-nums" title={r.day_projects?.[i] ?? ""}>{v === null ? <span className="text-ink-300">·</span> : qty(v)}</td>)}
                   <td className="td py-2 text-right font-medium tabular-nums">
                     <button className="link no-print font-medium" title="Change the days to pay for this week" onClick={() => setDaysFor(r)}>{qty(r.total_days)}</button><span className="hidden print:inline">{qty(r.total_days)}</span>
-                    {n(r.adj_days) !== 0 && <div className="text-[10px] font-normal text-amber-700" title="Attendance days, and the correction made for pay">att {qty(r.att_days)} {n(r.adj_days) > 0 ? "+" : "−"} {qty(Math.abs(n(r.adj_days)))}</div>}
+                    {n(r.adj_days) !== 0 && <div className="cell-note text-[10px] font-normal text-amber-700" title="Attendance days, and the correction made for pay">att {qty(r.att_days)} {n(r.adj_days) > 0 ? "+" : "−"} {qty(Math.abs(n(r.adj_days)))}</div>}
                   </td>
                   <td className="td py-2 text-right tabular-nums">{inr(r.earned)}</td>
                   <td className="td py-2 text-right tabular-nums"><button className="link no-print" onClick={() => setAdj(r)}>{n(r.allowances) - n(r.deductions) ? inr(n(r.allowances) - n(r.deductions)) : "+ add"}</button><span className="hidden print:inline">{inr(n(r.allowances) - n(r.deductions))}</span></td>
                   <td className="td py-2 text-right tabular-nums">{n(r.advances) ? inr(r.advances) : "—"}</td>
                   <td className="td py-2 text-right tabular-nums">{n(r.paid) ? inr(r.paid) : "—"}</td>
                   <td className="td py-2 text-right tabular-nums text-ink-500">{inr(r.prev_balance)}
-                    {(overpaidBy.get(r.employee_id) ?? 0) > 0.009 && <div className="text-[10px] font-normal text-amber-700" title="Paid more than earned before this week (not an advance)">incl. {inr(overpaidBy.get(r.employee_id))} overpaid</div>}</td>
-                  <td className={cx("td py-2 text-right font-semibold tabular-nums", n(r.balance) > 0 ? "text-ink-900" : n(r.balance) < 0 ? "text-amber-700" : "text-emerald-700")}>{inr(r.balance)}{n(r.balance) < 0 && <div className="text-[10px] font-normal">advance</div>}</td>
+                    {(overpaidBy.get(r.employee_id) ?? 0) > 0.009 && <div className="cell-note text-[10px] font-normal text-amber-700" title="Paid more than earned before this week (not an advance)">incl. {inr(overpaidBy.get(r.employee_id))} overpaid</div>}</td>
+                  <td className={cx("td py-2 text-right font-semibold tabular-nums", n(r.balance) > 0 ? "text-ink-900" : n(r.balance) < 0 ? "text-amber-700" : "text-emerald-700")}>{inr(r.balance)}{n(r.balance) < 0 && <div className="cell-note text-[10px] font-normal">advance</div>}</td>
                   <td className="td no-print py-2 text-right"><div className="flex justify-end gap-1">
                     <button className="btn-secondary px-2 py-1 text-xs" disabled={n(r.balance) <= 0} title="Pay up to the end of this week" onClick={() => openForm("wagepay", { employeeId: r.employee_id, weekStart: week, suggested: Math.max(0, n(r.balance)) })}>Pay</button>
                   </div></td>
@@ -796,7 +800,8 @@ function SalarySheet({ month, teamId, sort }: { month: string; teamId: string; s
   const pos = useRpc<Row[]>("labour_position", { p_as_of: mEnd });
   const att = useList("attendance", { select: "employee_id,day_value", gte: { work_date: m0 }, lte: { work_date: mEnd }, order: [{ col: "work_date" }] });
   // salary paid FOR this month (a payment keeps the month it pays, even if made on 3rd of the next month)
-  const paidQ = useList("v_transactions", { select: "id,employee_id,amount,is_void,txn_date,week_start", eq: { category: "salary_payment" }, order: [{ col: "txn_date" }] });
+  // includes wage payments made to staff before they moved to a monthly salary
+  const paidQ = useList("v_transactions", { select: "id,employee_id,amount,is_void,txn_date,week_start,category", inList: { category: ["salary_payment", "wage_payment"] }, order: [{ col: "txn_date" }] });
   const staff = useMemo(() => (emps.data ?? []).filter(e => e.wage_type === "monthly" && (!teamId || e.team_id === teamId)
     && (e.active || (slips.data ?? []).some(x => x.employee_id === e.id))).sort((a, b) => compareWorkers(sort, a, b)), [emps.data, slips.data, teamId, sort]);
   const slipOf = (id: string) => (slips.data ?? []).find(x => x.employee_id === id);
@@ -804,13 +809,17 @@ function SalarySheet({ month, teamId, sort }: { month: string; teamId: string; s
   const attDays = (id: string) => (att.data ?? []).filter(a => a.employee_id === id).reduce((t, a) => t + n(a.day_value), 0);
   const balOf = (id: string) => { const x = (pos.data ?? []).find(b => b.employee_id === id); return x ? { balance: x.net, advance_outstanding: x.advance_outstanding } as Row : undefined; };
   // loss of pay = salary ÷ days in this month × days not paid (a full month paid = exactly the monthly salary)
-  const lopOf = (id: string) => { const d = n(ed[id]?.days); return d >= dim ? 0 : Math.round(rateOf(id) * (dim - d) / dim * 100) / 100; };
+  const lopCalc = (id: string) => { const d = n(ed[id]?.days); return d >= dim ? 0 : Math.round(rateOf(id) * (dim - d) / dim * 100) / 100; };
+  const carried = (id: string) => slipOf(id)?.source === "attendance";
+  // a carried slip nobody has touched shows exactly what was carried
+  const asCarried = (id: string) => carried(id) && !changed(id);
+  const lopOf = (id: string) => asCarried(id) ? Math.max(0, Math.round((rateOf(id) - n(slipOf(id)?.net)) * 100) / 100) : lopCalc(id);
   const otherOf = (sl?: Row) => sl ? Math.round((n(sl.deductions) - n(sl.lop_amount)) * 100) / 100 : 0;
   const paidIn = (id: string) => (paidQ.data ?? []).filter(t => t.employee_id === id && !t.is_void && String(t.week_start ?? t.txn_date).slice(0, 7) === month).reduce((t, x) => t + n(x.amount), 0);
   const [ed, setEd] = useState<Record<string, Row>>({});
   useEffect(() => {
     setEd(Object.fromEntries(staff.map(e => { const sl = slipOf(e.id);
-      return [e.id, { days: String(sl && sl.source === "slip" ? n(sl.days_paid) : dim), ded: sl && sl.source === "slip" && otherOf(sl) ? String(otherOf(sl)) : "", note: (sl?.source === "slip" ? sl?.deduction_note : "") ?? "" }]; })));
+      return [e.id, { days: String(sl ? n(sl.days_paid) : dim), ded: sl && sl.source === "slip" && otherOf(sl) ? String(otherOf(sl)) : "", note: (sl?.source === "slip" ? sl?.deduction_note : "") ?? "" }]; })));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [slips.data, staff.length, month]);
   const save = useAction(async (ids: string[]) => {
@@ -819,14 +828,19 @@ function SalarySheet({ month, teamId, sort }: { month: string; teamId: string; s
   const [del, setDel] = useState<Row | null>(null);
   const delSlip = useAction((reason: string) => rpc("delete_salary_slip", { p_id: del!.id, p_reason: reason }), "Salary slip removed");
   const [pay, setPay] = useState<string[] | null>(null);
-  const changed = (id: string) => { const sl = slipOf(id); const v = ed[id]; if (!v) return false;
-    return !sl || sl.source !== "slip" || n(sl.days_paid) !== n(v.days) || otherOf(sl) !== n(v.ded) || (sl.deduction_note ?? "") !== (v.note ?? ""); };
+  function changed(id: string) { const sl = slipOf(id); const v = ed[id]; if (!v) return false;
+    if (!sl) return true;
+    if (sl.source === "attendance") return n(sl.days_paid) !== n(v.days) || n(v.ded) !== 0 || !!String(v.note ?? "").trim();
+    return n(sl.days_paid) !== n(v.days) || otherOf(sl) !== n(v.ded) || (sl.deduction_note ?? "") !== (v.note ?? ""); }
   const bad = (id: string) => { const v = ed[id]; return !v || v.days === "" || n(v.days) < 0 || n(v.days) > dim || Math.round(n(v.days) * 2) !== n(v.days) * 2 || n(v.ded) < 0
-    || lopOf(id) + n(v.ded) > rateOf(id) || (n(v.ded) > 0 && !String(v.note ?? "").trim()) || !rateOf(id); };
-  const netOf = (id: string) => rateOf(id) - lopOf(id) - n(ed[id]?.ded);
+    || lopCalc(id) + n(v.ded) > rateOf(id) || (n(v.ded) > 0 && !String(v.note ?? "").trim()) || !rateOf(id); };
+  const newNet = (id: string) => Math.round((rateOf(id) - lopCalc(id) - n(ed[id]?.ded)) * 100) / 100;
+  const netOf = (id: string) => asCarried(id) ? n(slipOf(id)?.net) : newNet(id);
+  const [confirm, setConfirm] = useState<string | null>(null);
   const monthName = fmtDate(m0).replace(/^\d+ /, "");
   if (emps.isLoading || slips.isLoading || pos.isLoading) return <Loading />;
-  const toSave = staff.filter(e => changed(e.id) && !bad(e.id)).map(e => e.id);
+  // "Save all" saves only rows you changed; a carried row is replaced one at a time, after a confirm
+  const toSave = staff.filter(e => changed(e.id) && !bad(e.id) && !carried(e.id)).map(e => e.id);
   const owed = staff.filter(e => n(balOf(e.id)?.balance) > 0.009);
   const tot = (f: (id: string) => number) => staff.reduce((t, e) => t + f(e.id), 0);
   return (
@@ -847,7 +861,7 @@ function SalarySheet({ month, teamId, sort }: { month: string; teamId: string; s
             <thead><tr>
               <th className="th">Staff</th><th className="th text-right">Monthly salary</th><th className="th text-right" title="Days marked in attendance this month (information only)">Attendance</th>
               <th className="th w-24 text-right">Days paid<div className="text-[10px] font-normal normal-case">of {dim}</div></th><th className="th text-right" title={`Salary ÷ ${dim} × days not paid`}>Loss of pay</th><th className="th w-32 text-right">Other deductions</th><th className="th">Deduction for</th>
-              <th className="th text-right">Net salary</th><th className="th">Slip</th><th className="th text-right" title="Salary paid for this month">Paid for month</th><th className="th text-right" title={`Salary slips up to ${monthName} − salary paid − advances`}>Owed up to end of {monthName}</th><th className="th no-print" />
+              <th className="th text-right">Net salary</th><th className="th">Slip</th><th className="th text-right" title="Salary (and any wage payment) paid for this month">Salary paid</th><th className="th text-right" title={`Salary slips up to ${monthName} − salary paid − advances`}>Owed up to end of {monthName}</th><th className="th no-print" />
             </tr></thead>
             <tbody>{staff.map(e => { const sl = slipOf(e.id); const v = ed[e.id] ?? {}; const net = netOf(e.id); const b = balOf(e.id);
               return (
@@ -856,16 +870,18 @@ function SalarySheet({ month, teamId, sort }: { month: string; teamId: string; s
                   <td className="td py-2 text-right tabular-nums">{rateOf(e.id) ? inr(rateOf(e.id)) : <span className="text-red-600">not set</span>}</td>
                   <td className="td py-2 text-right tabular-nums text-ink-500">{qty(attDays(e.id))}</td>
                   <td className="td py-1"><Input aria-label={`Days paid ${e.code}`} type="number" step="0.5" min="0" max={dim} className="py-1 text-right" value={v.days ?? ""} onChange={x => setEd({ ...ed, [e.id]: { ...v, days: x.target.value } })} />
-                    {attDays(e.id) > 0 && attDays(e.id) !== n(v.days) && <button className="link mt-0.5 block w-full text-right text-[10px]" onClick={() => setEd({ ...ed, [e.id]: { ...v, days: String(Math.min(dim, attDays(e.id))) } })}>use attendance ({qty(attDays(e.id))})</button>}</td>
+                    {attDays(e.id) > 0 && attDays(e.id) !== n(v.days) && <button className="cell-note link mt-0.5 block w-full text-right text-[10px]" onClick={() => setEd({ ...ed, [e.id]: { ...v, days: String(Math.min(dim, attDays(e.id))) } })}>use attendance ({qty(attDays(e.id))})</button>}</td>
                   <td className={cx("td py-2 text-right tabular-nums", lopOf(e.id) > 0 ? "text-red-600" : "text-ink-300")} data-testid={`lop-${e.code}`}>{lopOf(e.id) > 0 ? `− ${inr(lopOf(e.id))}` : inr(0)}</td>
                   <td className="td py-1"><MoneyInput aria-label={`Deductions ${e.code}`} value={v.ded ?? ""} onChange={x => setEd({ ...ed, [e.id]: { ...v, ded: x } })} /></td>
                   <td className="td py-1"><Input aria-label={`Deduction for ${e.code}`} className={cx("py-1", n(v.ded) > 0 && !String(v.note ?? "").trim() && "border-red-400")} value={v.note ?? ""} placeholder={n(v.ded) > 0 ? "Required" : ""} onChange={x => setEd({ ...ed, [e.id]: { ...v, note: x.target.value } })} /></td>
                   <td className="td py-2 text-right font-semibold tabular-nums" data-testid={`net-${e.code}`}>{inr(net)}</td>
                   <td className="td py-2 text-xs">{!sl ? <Badge tone="amber">Not made</Badge> : sl.source === "attendance" ? <span title={`Carried from attendance: ${inr(sl.net)}`}><Badge tone="blue">Carried {inr(sl.net)}</Badge></span> : changed(e.id) ? <Badge tone="amber">Changed</Badge> : <Badge tone="green">Saved {inr(sl.net)}</Badge>}</td>
                   <td className="td py-2 text-right tabular-nums">{paidIn(e.id) ? inr(paidIn(e.id)) : "—"}</td>
-                  <td className={cx("td py-2 text-right font-semibold tabular-nums", n(b?.balance) < 0 && "text-amber-700")}>{inr(b?.balance)}{n(b?.advance_outstanding) > 0 && <div className="text-[10px] font-normal text-amber-700">advance {inr(b?.advance_outstanding)}</div>}</td>
+                  <td className={cx("td py-2 text-right font-semibold tabular-nums", n(b?.balance) < 0 && "text-amber-700")}>{inr(b?.balance)}{n(b?.advance_outstanding) > 0 && <div className="cell-note text-[10px] font-normal text-amber-700">less advance {inr(b?.advance_outstanding)} (already deducted)</div>}</td>
                   <td className="td no-print py-2 text-right"><div className="flex justify-end gap-1">
-                    <button className="btn-secondary px-2 py-1 text-xs" disabled={!changed(e.id) || bad(e.id) || save.isPending} onClick={() => save.mutate([e.id])}>{sl?.source === "attendance" ? "Make full-month slip" : "Save slip"}</button>
+                    {sl?.source === "attendance"
+                      ? <button className="btn-secondary px-2 py-1 text-xs" disabled={bad(e.id) || save.isPending} onClick={() => setConfirm(e.id)}>Save as slip</button>
+                      : <button className="btn-secondary px-2 py-1 text-xs" disabled={!changed(e.id) || bad(e.id) || save.isPending} onClick={() => save.mutate([e.id])}>Save slip</button>}
                     <button className="btn-secondary px-2 py-1 text-xs" disabled={n(b?.balance) <= 0 && n(b?.advance_outstanding) <= 0} onClick={() => setPay([e.id])}>Pay salary</button>
                     {sl && <button className="btn-ghost px-1.5 py-1 text-xs text-red-600" title="Remove this slip" onClick={() => setDel(sl)}><Trash2 className="h-3.5 w-3.5" /></button>}
                   </div></td>
@@ -873,7 +889,9 @@ function SalarySheet({ month, teamId, sort }: { month: string; teamId: string; s
             </tbody>
             <tfoot><tr className="bg-slate-50 font-semibold">
               <td className="px-2.5 py-2.5">Total ({staff.length})</td>
-              <td className="px-2 py-2.5 text-right tabular-nums">{inr(tot(rateOf))}</td><td /><td />
+              <td className="px-2 py-2.5 text-right tabular-nums">{inr(tot(rateOf))}</td>
+              <td className="px-2 py-2.5 text-right tabular-nums text-ink-500">{qty(tot(attDays))}</td>
+              <td className="px-2 py-2.5 text-right tabular-nums" data-testid="days-total">{qty(tot(id => n(ed[id]?.days)))}</td>
               <td className="px-2 py-2.5 text-right tabular-nums">{inr(tot(lopOf))}</td>
               <td className="px-2 py-2.5 text-right tabular-nums">{inr(tot(id => n(ed[id]?.ded)))}</td><td />
               <td className="px-2 py-2.5 text-right tabular-nums">{inr(tot(netOf))}</td><td />
@@ -881,10 +899,20 @@ function SalarySheet({ month, teamId, sort }: { month: string; teamId: string; s
               <td className="px-2 py-2.5 text-right tabular-nums">{inr(tot(id => n(balOf(id)?.balance)))}</td><td className="no-print" />
             </tr></tfoot>
           </table>
-          <div className="mt-2 text-xs text-ink-500">"Carried" = pay worked out from attendance before salary slips started (old ÷30 rule, so it can be a few paise off). "Make full-month slip" replaces it with this month's salary − loss of pay − deductions for {monthName}.</div>
+          <div className="no-print mt-2 text-xs text-ink-500">"Carried" = pay worked out from attendance before salary slips started (a full month carried = the monthly salary). "Save all" never changes a carried row; use its own "Save as slip" to replace it with salary − loss of pay − deductions for {monthName}.</div>
         </div>
       )}
       <SalaryPayDialog ids={pay} month={m0} asOf={mEnd} onClose={() => setPay(null)} />
+      <Modal open={!!confirm} onClose={() => setConfirm(null)} width="max-w-md" title="Replace the carried salary?"
+        footer={<><button className="btn-secondary" onClick={() => setConfirm(null)}>Cancel</button>
+          <button className="btn-primary" disabled={save.isPending} onClick={() => confirm && save.mutate([confirm], { onSuccess: () => setConfirm(null) })}>{save.isPending && <Spinner className="text-white" />}Save slip</button></>}>
+        {confirm && <div className="space-y-2 text-sm" data-testid="carried-confirm">
+          <div><b>{staff.find(e => e.id === confirm)?.name}</b> · {monthName}</div>
+          <div className="text-base tabular-nums">Carried <b>{inr(slipOf(confirm)?.net)}</b> → new slip <b>{inr(newNet(confirm))}</b>
+            <span className={cx("ml-1 text-xs", newNet(confirm) - n(slipOf(confirm)?.net) >= 0 ? "text-emerald-700" : "text-red-600")}>({newNet(confirm) - n(slipOf(confirm)?.net) >= 0 ? "+" : ""}{inr(newNet(confirm) - n(slipOf(confirm)?.net))})</span></div>
+          <div className="text-xs text-ink-500">New slip = {inr(rateOf(confirm))} − loss of pay {inr(lopCalc(confirm))}{n(ed[confirm]?.ded) ? ` − deductions ${inr(ed[confirm]?.ded)}` : ""} ({qty(n(ed[confirm]?.days))} of {dim} days paid). The amount owed changes by the difference.</div>
+        </div>}
+      </Modal>
       <ReasonDialog open={!!del} onClose={() => setDel(null)} title="Remove salary slip" message="The salary for this month will no longer be owed." busy={delSlip.isPending}
         onConfirm={r => delSlip.mutate(r, { onSuccess: () => setDel(null) })} />
     </div>

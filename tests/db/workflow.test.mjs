@@ -490,6 +490,13 @@ console.log("\n18. 22 Dec: office salary, days for pay, wage payment without sit
   check("Unpaid pay carries into the salary ledger unchanged (5,000)", before.b === 5000 && after.b === 5000, J({ before, after }));
   const carried = await must("acc", "SELECT month::text m, net::float net, source FROM salary_slips WHERE employee_id=$1", [st]);
   check("…as a slip for Nov marked 'attendance'", carried.length === 1 && carried[0].m === "2026-11-01" && carried[0].net === 5000 && carried[0].source === "attendance", J(carried));
+  // fix16: a carried FULL month (old ÷30 rule: 833.33 × 30 = 24,999.90) becomes exactly the salary; part months stay
+  const fm = (await one("acc", "INSERT INTO employees(code,name,staff_type,wage_type) VALUES ('ST-9','Full Month','staff','monthly') RETURNING id")).id;
+  await must("acc", "INSERT INTO employee_rates(employee_id,rate,effective_from) VALUES ($1,25000,'2026-01-01')", [fm]);
+  await admin("INSERT INTO salary_slips(employee_id,month,monthly_salary,days_in_month,days_paid,source) VALUES ($1,'2026-09-01',24999.90,30,30,'attendance'),($1,'2026-10-01',22580.40,31,28,'attendance')", [fm]);
+  await admin("SELECT fix_carried_full_months($1)", [fm]);
+  const fx = await must("acc", "SELECT month::text m, net::float n FROM salary_slips WHERE employee_id=$1 ORDER BY month", [fm]);
+  check("Carried full month 24,999.90 → 25,000; part month unchanged", J(fx) === J([{ m: "2026-09-01", n: 25000 }, { m: "2026-10-01", n: 22580.4 }]), J(fx));
   check("Salaried staff are out of the wage sheet", (await as("acc", "SELECT count(*)::int n FROM get_wage_sheet('2026-11-02') WHERE employee_id=$1", [st])).rows[0].n === 0);
   check("…and out of wage lines (no attendance pay any more)", Number((await one("acc", "SELECT count(*) n FROM v_wage_lines WHERE employee_id=$1", [st])).n) === 0);
   check("Pay wages refuses salaried staff", !!(await as("acc", "SELECT pay_wages($1,'2026-12-01',NULL,'cash',NULL,NULL,$2)", [petty.id, J([{ employee_id: st, amount: 100 }])])).error);
@@ -540,23 +547,38 @@ console.log("\n18. 22 Dec: office salary, days for pay, wage payment without sit
   const rb = await one("acc", "SELECT save_bill_gst(NULL,$1,$2) id", [{ bill_type: "supplier", party_id: sup.id, project_id: proj.id, bill_date: "2026-12-10", gst_type: "intra" },
     [{ description: "Sand", qty: 1, rate: 7517.60, gst_percent: 18 }]]);
   let b = await one("acc", "SELECT subtotal::float s, tax_amount::float t, round_off::float r, total::float tot FROM bills WHERE id=$1", [rb.id]);
-  check("New bill: 7,517.60 + GST 1,353.17 = 8,870.77 → rounds to 8,871 (round off +0.23)", b.s === 7517.6 && b.t === 1353.17 && b.r === 0.23 && b.tot === 8871, J(b));
-  await must("acc", "SELECT set_bill_round_off($1,-0.77,'Bank paid 8,870')", [rb.id]);
+  check("New bill: 7,517.60 + CGST 676.58 + SGST 676.58 = 8,870.76 → rounds to 8,871 (round off +0.24)", b.s === 7517.6 && b.t === 1353.16 && b.r === 0.24 && b.tot === 8871, J(b));
+  await must("acc", "SELECT set_bill_round_off($1,-0.76,'Bank paid 8,870')", [rb.id]);
   b = await one("acc", "SELECT subtotal::float s, tax_amount::float t, round_off::float r, total::float tot FROM bills WHERE id=$1", [rb.id]);
-  check("Round off set to −0.77 → payable 8,870.00; taxable and GST unchanged", b.s === 7517.6 && b.t === 1353.17 && b.r === -0.77 && b.tot === 8870, J(b));
+  check("Round off set to −0.76 → payable 8,870.00; taxable and GST unchanged", b.s === 7517.6 && b.t === 1353.16 && b.r === -0.76 && b.tot === 8870, J(b));
   check("Round off over ₹10 is refused", !!(await as("acc", "SELECT set_bill_round_off($1,-15,'x')", [rb.id])).error);
   check("Supervisor cannot change round off", !!(await as("sup", "SELECT set_bill_round_off($1,0,'x')", [rb.id])).error);
   // an older-style bill with 0.77 left open after payment
   const ob = await one("acc", "SELECT save_bill_gst(NULL,$1,$2) id", [{ bill_type: "supplier", party_id: sup.id, project_id: proj.id, bill_date: "2026-12-10", gst_type: "intra", round_off: "0" },
     [{ description: "Sand", qty: 1, rate: 7517.60, gst_percent: 18 }]]);
-  check("Round off 0 by hand keeps 8,870.77", Number((await one("acc", "SELECT total FROM bills WHERE id=$1", [ob.id])).total) === 8870.77);
+  check("Round off 0 by hand keeps 8,870.76", Number((await one("acc", "SELECT total FROM bills WHERE id=$1", [ob.id])).total) === 8870.76);
   check("Close with round-off needs a payment first", !!(await as("acc", "SELECT close_bill_round_off($1,'paise')", [ob.id])).error);
   await must("acc", "SELECT record_payment($1)", [{ category: "supplier_payment", account_id: bank.id, txn_date: "2026-12-11", amount: 8870, party_id: sup.id, allocations: [{ bill_id: ob.id, amount: 8870 }] }]);
-  check("Paid 8,870 → 0.77 open, partial", (await one("acc", "SELECT balance::float b, status FROM v_bill_balances WHERE id=$1", [ob.id])).status === "partial");
+  check("Paid 8,870 → 0.76 open, partial", (await one("acc", "SELECT balance::float b, status FROM v_bill_balances WHERE id=$1", [ob.id])).status === "partial");
   await must("acc", "SELECT close_bill_round_off($1,'Bank paid 8,870')", [ob.id]);
   const cl = await one("acc", "SELECT balance::float b, status, round_off::float r, tax_amount::float t FROM v_bill_balances WHERE id=$1", [ob.id]);
-  check("Close with round-off: balance 0, Paid, round off −0.77, GST unchanged", cl.b === 0 && cl.status === "paid" && cl.r === -0.77 && cl.t === 1353.17, J(cl));
+  check("Close with round-off: balance 0, Paid, round off −0.76, GST unchanged", cl.b === 0 && cl.status === "paid" && cl.r === -0.76 && cl.t === 1353.16, J(cl));
   check("Close with round-off is in the audit log", Number((await one("acc", "SELECT count(*) n FROM audit_log WHERE table_name='bills' AND record_id=$1 AND action='update'", [ob.id])).n) >= 1);
+  // --- fix16: CGST = SGST per line; IGST on the whole; GST type change re-works the lines
+  const ib = await one("acc", "SELECT save_bill_gst(NULL,$1,$2) id", [{ bill_type: "supplier", party_id: sup.id, project_id: proj.id, bill_date: "2026-12-10", gst_type: "inter", round_off: "0" },
+    [{ description: "Sand", qty: 1, rate: 7517.60, gst_percent: 18 }]]);
+  check("Other-state bill: IGST 18% on 7,517.60 = 1,353.17", Number((await one("acc", "SELECT tax_amount FROM bills WHERE id=$1", [ib.id])).tax_amount) === 1353.17);
+  await must("acc", "SELECT set_bill_gst_type($1,'intra')", [ib.id]);
+  check("Switched to within state → 676.58 × 2 = 1,353.16, total follows", J(await one("acc", "SELECT tax_amount::float t, total::float tot FROM bills WHERE id=$1", [ib.id])) === J({ t: 1353.16, tot: 8870.76 }));
+  const po16 = await one("acc", "SELECT save_purchase_order_gst(NULL,$1,$2) id", [{ project_id: proj.id, supplier_id: sup.id, po_date: "2026-12-24", gst_type: "intra" },
+    [{ material_name: "paint - 20 Ltr", unit: "nos", qty: 1, rate: 159, gst_percent: 18 }]]);
+  check("PO 159 + CGST 14.31 + SGST 14.31 = 187.62 → rounds to 188 (round off +0.38)", J(await one("acc", "SELECT subtotal::float s, tax_amount::float t, round_off::float r, total::float tot FROM purchase_orders WHERE id=$1", [po16.id])) === J({ s: 159, t: 28.62, r: 0.38, tot: 188 }));
+  await must("acc", "SELECT save_purchase_order_gst($1,$2,$3)", [po16.id, { project_id: proj.id, supplier_id: sup.id, po_date: "2026-12-24", gst_type: "intra", round_off: "0" },
+    [{ material_name: "paint - 20 Ltr", unit: "nos", qty: 1, rate: 159, gst_percent: 18 }]]);
+  check("PO round off typed 0 → 187.62", Number((await one("acc", "SELECT total FROM purchase_orders WHERE id=$1", [po16.id])).total) === 187.62);
+  check("PO round off over ₹10 refused", !!(await as("acc", "SELECT save_purchase_order_gst($1,$2,$3)", [po16.id, { project_id: proj.id, supplier_id: sup.id, gst_type: "intra", round_off: "11" },
+    [{ material_name: "paint - 20 Ltr", unit: "nos", qty: 1, rate: 159, gst_percent: 18 }]])).error);
+  check("Old POs keep their totals (round-off off)", Number((await one("md", "SELECT count(*) n FROM purchase_orders WHERE id<>$1 AND round_off<>0", [po16.id])).n) === 0);
   const big = await one("acc", "SELECT save_bill_gst(NULL,$1,$2) id", [{ bill_type: "supplier", party_id: sup.id, project_id: proj.id, bill_date: "2026-12-10", gst_type: "intra" }, [{ description: "Bricks", qty: 1, rate: 1000 }]]);
   await must("acc", "SELECT record_payment($1)", [{ category: "supplier_payment", account_id: bank.id, txn_date: "2026-12-11", amount: 900, party_id: sup.id, allocations: [{ bill_id: big.id, amount: 900 }] }]);
   check("A balance over ₹10 cannot be closed with round-off", !!(await as("acc", "SELECT close_bill_round_off($1,'x')", [big.id])).error);

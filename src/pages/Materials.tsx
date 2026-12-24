@@ -4,7 +4,7 @@ import { Plus, Printer, PackageCheck, FileText } from "lucide-react";
 import { useList, useRpc, useAction, rpc, updateRow, type Row } from "@/lib/data";
 import { useAuth } from "@/lib/auth";
 import { can } from "@/lib/perms";
-import { inr, n, qty, fmtDate } from "@/lib/format";
+import { inr, n, qty, fmtDate, pageFooterCss } from "@/lib/format";
 import { PageHeader, Tabs, Toolbar, MiniField, Select, Drawer, KV, Section, Badge, StatusBadge, ReasonDialog, Stat, cx } from "@/components/ui";
 import { DataTable } from "@/components/DataTable";
 import { ProjectSelect, PartySelect, useProjects, useParties } from "@/components/pickers";
@@ -223,6 +223,7 @@ function PODrawer({ po, onClose }: { po: Row | null; onClose: () => void }) {
                     <tr><td colSpan={7} className="px-4 py-1 text-right text-ink-500">CGST</td><td className="px-4 py-1 text-right tabular-nums">{inr(gstSplit(po.tax_amount, "intra").cgst)}</td></tr>
                     <tr><td colSpan={7} className="px-4 py-1 text-right text-ink-500">SGST</td><td className="px-4 py-1 text-right tabular-nums">{inr(gstSplit(po.tax_amount, "intra").sgst)}</td></tr>
                   </>}
+              {n(po.round_off) !== 0 && <tr><td colSpan={7} className="px-4 py-1 text-right text-ink-500">Round off</td><td className="px-4 py-1 text-right tabular-nums">{inr(po.round_off)}</td></tr>}
               <tr className="font-semibold"><td colSpan={7} className="px-4 py-2 text-right">Total</td><td className="px-4 py-2 text-right tabular-nums">{inr(po.total)}</td></tr>
             </tfoot>
           </table>
@@ -254,12 +255,12 @@ function printPO(po: Row, items: Row[], supplier: Row | undefined, project: Row 
   const sp = gstSplit(po.tax_amount, po.gst_type ?? "intra");
   const name = company.company_name || "Brickweld Private Limited";
   w.document.write(`<!doctype html><html><head><title>${esc(po.po_no)}</title><style>
-    @page{size:A4;margin:12mm}
+    @page{size:A4;margin:12mm}${pageFooterCss(`${company.company_name || "Brickweld Private Limited"} · Purchase order ${po.po_no ?? ""}`)}
     body{font-family:Inter,Arial,sans-serif;color:#1e2235;margin:0;font-size:12.5px}h1{font-size:20px;margin:0}table{width:100%;border-collapse:collapse;margin-top:16px}
     th,td{border-bottom:1px solid #e2e8f0;padding:7px 8px;text-align:left;vertical-align:top}th{background:#f8fafc;font-size:11px;text-transform:uppercase;color:#64748b}.r{text-align:right}
     .top{display:flex;justify-content:space-between;gap:16px;align-items:center}.co{display:flex;gap:16px;align-items:center}.co .logo{width:30%;flex:0 0 30%;height:115px;display:flex;align-items:center;justify-content:center}.co .logo img{max-width:100%;max-height:115px;object-fit:contain}
     .sig{height:65px;display:flex;align-items:center;justify-content:center;margin:6px 0 2px}.sig img{max-height:65px;max-width:210px;object-fit:contain}
-    .muted{color:#64748b}.small{font-size:11px}.title{font-size:22px;font-weight:600;letter-spacing:.5px}.box{border:1px solid #e2e8f0;border-radius:6px;padding:10px 12px;margin-top:14px;display:flex;gap:30px}
+    .muted{color:#64748b}.small{font-size:11px}.title{font-size:22px;font-weight:600;letter-spacing:.5px;white-space:nowrap}.box{border:1px solid #e2e8f0;border-radius:6px;padding:10px 12px;margin-top:14px;display:flex;gap:30px}
     tfoot td{border:0}tr{page-break-inside:avoid}</style></head><body>
     <div class=top><div class=co>${company.logo_data ? `<div class=logo><img src="${esc(company.logo_data)}" alt=""></div>` : ""}<div><h1>${esc(name)}</h1>
       <div class="muted small" style="white-space:pre-line">${esc(company.address ?? "")}</div>${company.gstin ? `<div class=small>GSTIN ${esc(company.gstin)}</div>` : ""}${company.phone ? `<div class=small>${esc(company.phone)}</div>` : ""}</div></div>
@@ -267,7 +268,7 @@ function printPO(po: Row, items: Row[], supplier: Row | undefined, project: Row 
     <div class=box><div><div class="muted small">Supplier</div>${esc(supplier?.name)}${supplier?.address ? `<div class=small style="white-space:pre-line">${esc(supplier.address)}</div>` : ""}${supplier?.gstin ? `<div class=small>GSTIN ${esc(supplier.gstin)}</div>` : ""}</div>
       <div><div class="muted small">Deliver to</div>${esc(project?.name)}${project?.site_address ? `<div class=small style="white-space:pre-line">${esc(project.site_address)}</div>` : ""}${po.expected_date ? `<div class=small>Expected by ${fmtDate(po.expected_date)}</div>` : ""}</div></div>
     <table><thead><tr><th>S.No</th><th>Material</th><th>HSN</th><th>Unit</th><th class=r>Qty</th><th class=r>Rate</th><th class=r>GST</th><th class=r>Amount</th></tr></thead><tbody>${rows}</tbody>
-    <tfoot><tr><td colspan=7 class=r>Sub total</td><td class=r>${inr(po.subtotal)}</td></tr>${po.gst_type === "inter" ? `<tr><td colspan=7 class=r>IGST</td><td class=r>${inr(po.tax_amount)}</td></tr>` : `<tr><td colspan=7 class=r>CGST</td><td class=r>${inr(sp.cgst)}</td></tr><tr><td colspan=7 class=r>SGST</td><td class=r>${inr(sp.sgst)}</td></tr>`}<tr><td colspan=7 class=r><b>Total</b></td><td class=r><b>${inr(po.total)}</b></td></tr></tfoot></table>
+    <tfoot><tr><td colspan=7 class=r>Sub total</td><td class=r>${inr(po.subtotal)}</td></tr>${po.gst_type === "inter" ? `<tr><td colspan=7 class=r>IGST</td><td class=r>${inr(po.tax_amount)}</td></tr>` : `<tr><td colspan=7 class=r>CGST</td><td class=r>${inr(sp.cgst)}</td></tr><tr><td colspan=7 class=r>SGST</td><td class=r>${inr(sp.sgst)}</td></tr>`}${n(po.round_off) ? `<tr><td colspan=7 class=r>Round off</td><td class=r>${inr(po.round_off)}</td></tr>` : ""}<tr><td colspan=7 class=r><b>Total</b></td><td class=r><b>${inr(po.total)}</b></td></tr></tfoot></table>
     ${po.terms ? `<p><b>Terms:</b> ${esc(po.terms)}</p>` : ""}
     <div style="margin-top:28px">${signBlock(company, "right").replace("border-top:1px solid #000;", "")}</div>
     <script>window.onload=()=>window.print()</script></body></html>`);
