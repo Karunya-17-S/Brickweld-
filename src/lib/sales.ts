@@ -132,3 +132,14 @@ export function statementLines(docs: Row[], pays: Row[]) {
   return out.sort((a, b) => a.date.localeCompare(b.date) || a.sort - b.sort);
 }
 
+
+/** Supplier / contractor statement lines: bills (what we owe, +) and payments made (−), oldest first; a bill before a payment on the same day.
+ *  bills: v_bill_balances rows; pays: v_transactions rows of the party. Void entries are left out. */
+export function partyStatementLines(bills: Row[], pays: Row[]) {
+  const out: Row[] = [];
+  for (const b of bills) if (!b.is_void)
+    out.push({ date: b.bill_date, type: "Bill", ref: b.bill_no, details: [b.vendor_ref ? `Supplier bill no. ${b.vendor_ref}` : "", b.project_code ?? ""].filter(Boolean).join(" · "), debit: n(b.total), credit: 0, sort: 0 });
+  for (const p of pays) if (!p.is_void && ["supplier_payment", "contractor_payment"].includes(p.category))
+    out.push({ date: p.txn_date, type: "Payment Made", ref: p.txn_no, details: [p.account_name, p.reference ? `ref ${p.reference}` : "", p.project_code ?? ""].filter(Boolean).join(" · "), debit: 0, credit: n(p.amount), sort: 1 });
+  return out.sort((a, b) => String(a.date).localeCompare(String(b.date)) || a.sort - b.sort);
+}

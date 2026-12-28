@@ -10,8 +10,10 @@ import { Select, Input, MiniField, Loading, Empty, cx } from "@/components/ui";
 import { ProjectSelect, PartySelect, AccountSelect, CategorySelect, useProjects, useAccounts, useEmployees, useTeams, useCategories, projectLabel } from "@/components/pickers";
 import { gstSplit } from "@/components/gst";
 import { groupWageBatches } from "@/lib/batches";
+import { balanceBefore, countsInBalance, withRunning } from "@/lib/accountBal";
 import { useBrand } from "@/components/Layout";
-import { stateLabel, STATUS_LABEL, statementLines, r2 } from "@/lib/sales";
+import { stateLabel, STATUS_LABEL, statementLines, partyStatementLines, r2 } from "@/lib/sales";
+import { statementHtml, openPrint as openStatement } from "@/lib/salesPrint";
 
 type Key = "sales_customer" | "sales_item" | "sales_register" | "payments_rcvd" | "cust_balances" | "ar_ageing" | "cust_statement" | "gst" | "pnl" | "daybook" | "account" | "payables" | "receivables" | "wages" | "purchases" | "contractor" | "party" | "expenses" | "attendance" | "materials" | "advances" | "salary";
 interface Def { key: Key; label: string; icon: ReactNode; fin: boolean; group: string }
@@ -379,9 +381,11 @@ function AccountStatement({ from, to, account, setCsv }: P) {
   const acc = (accounts.data ?? []).find(a => a.id === account);
   const all = useList("v_transactions", { select: "id,txn_no,txn_date,category,direction,amount,is_void,party_name,employee_name,expense_category,description,project_code,reference,created_at,batch_id,team_name,week_start,employee_code,employee_id", eq: { account_id: account }, lte: { txn_date: to }, order: [{ col: "txn_date" }, { col: "created_at" }], enabled: !!account });
   const live = (all.data ?? []).filter(r => !r.is_void);
-  const opening = n(acc?.opening_balance) + live.filter(r => r.txn_date < from).reduce((s, r) => s + (r.direction === "in" ? n(r.amount) : -n(r.amount)), 0);
-  let bal = opening;
-  const rows = groupWageBatches(live.filter(r => r.txn_date >= from)).map(r => { bal += r.direction === "in" ? n(r.amount) : -n(r.amount); return { ...r, bal } as Row; });
+  // same rule as Bank & cash and the cash book: opening balance + entries from the opening date on
+  const opening = balanceBefore(acc, live, from);
+  // entries dated before the account's opening date are already inside the opening balance: not listed (totals tie)
+  const rows = withRunning(acc, opening, groupWageBatches(live.filter(r => r.txn_date >= from && countsInBalance(acc, r.txn_date)))).map(r => ({ ...r, bal: r.running }) as Row);
+  const bal = [...rows].reverse().find(r => r.bal != null)?.bal ?? opening;
   const allowNote = useWeekAllowances(rows);
   if (!account) return <Empty title="Choose a bank or petty cash account" />;
   if (all.isLoading || !acc) return <Loading />;
@@ -460,25 +464,32 @@ function Ageing({ project, setCsv }: P) {
 }
 
 function PartyStatement({ from, to, party, setCsv }: P) {
-  const bills = useList("v_bill_balances", { select: "id,bill_no,bill_date,total,is_void,project_code,vendor_ref,party_name", eq: { party_id: party }, lte: { bill_date: to }, enabled: !!party });
+  const bills = useList("v_bill_balances", { select: "id,bill_no,bill_date,total,is_void,project_code,vendor_ref,party_name,retention", eq: { party_id: party }, lte: { bill_date: to }, enabled: !!party });
   const pays = useList("v_transactions", { select: "id,txn_no,txn_date,amount,is_void,category,account_name,reference,project_code", eq: { party_id: party }, lte: { txn_date: to }, enabled: !!party });
+  const pRow = useList("parties", { select: "id,name,address,gstin,type", eq: { id: party }, enabled: !!party }).data?.[0];
+  const company = useList("company_settings", { order: [{ col: "id" }] }).data?.[0];
   if (!party) return <Empty title="Choose a supplier or contractor" />;
   if (bills.isLoading || pays.isLoading) return <Loading />;
-  const lines = [
-    ...(bills.data ?? []).filter(b => !b.is_void).map(b => ({ date: b.bill_date, doc: b.bill_no, detail: `Bill${b.vendor_ref ? " · ref " + b.vendor_ref : ""}`, project: b.project_code, billed: n(b.total), paid: 0 })),
-    ...(pays.data ?? []).filter(p => !p.is_void && ["supplier_payment", "contractor_payment"].includes(p.category)).map(p => ({ date: p.txn_date, doc: p.txn_no, detail: `Payment · ${p.account_name}${p.reference ? " · " + p.reference : ""}`, project: p.project_code, billed: 0, paid: n(p.amount) })),
-  ].sort((a, b) => a.date.localeCompare(b.date) || b.billed - a.billed);
-  const opening = lines.filter(l => l.date < from).reduce((s, l) => s + l.billed - l.paid, 0);
+  // same lines and arithmetic as the supplier / contractor drawer statement
+  const all = partyStatementLines(bills.data ?? [], pays.data ?? []);
+  const opening = r2(all.filter(l => l.date < from).reduce((s, l) => s + l.debit - l.credit, 0));
+  const lines = all.filter(l => l.date >= from);
   let bal = opening;
-  const rows = lines.filter(l => l.date >= from).map(l => { bal += l.billed - l.paid; return { ...l, bal }; });
+  const rows = lines.map(l => { bal = r2(bal + l.debit - l.credit); return { ...l, bal } as Row; });
+  const retention = (bills.data ?? []).filter(b => !b.is_void).reduce((s, b) => s + n(b.retention), 0);
+  const name = pRow?.name ?? (bills.data ?? [])[0]?.party_name ?? "";
+  const printStatement = () => openStatement(statementHtml({ company: company ?? {}, customer: { ...(pRow ?? {}), name }, from, to, opening, lines,
+    kind: pRow?.type === "contractor" ? "contractor" : "supplier", retention }));
   return (
     <div>
-      <div className="flex justify-between border-b border-slate-100 bg-slate-50 px-6 py-2 text-sm"><span>{(bills.data ?? [])[0]?.party_name ?? ""} — opening balance</span><b className="tabular-nums">{inr(opening)}</b></div>
+      <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50 px-6 py-2 text-sm"><span>{name} — opening balance <b className="ml-2 tabular-nums">{inr(opening)}</b></span>
+        <button className="btn-secondary no-print py-1 text-xs" onClick={printStatement} disabled={!company}><Printer className="h-3.5 w-3.5" /> Print statement (A4)</button></div>
       <RTable rows={rows} setCsv={setCsv} empty="No bills or payments in this period"
-        cols={[{ h: "Date", v: r => fmtDate(r.date) }, { h: "Document", v: r => r.doc }, { h: "Detail", v: r => r.detail }, { h: "Project", v: r => r.project },
-          { h: "Billed", v: r => r.billed || null, money: true, total: true }, { h: "Paid", v: r => r.paid || null, money: true, total: true },
+        cols={[{ h: "Date", v: r => fmtDate(r.date) }, { h: "Document", v: r => r.ref }, { h: "Type", v: r => r.type }, { h: "Details", v: r => r.details },
+          { h: "Billed", v: r => r.debit || null, money: true, total: true }, { h: "Paid", v: r => r.credit || null, money: true, total: true },
           { h: "Balance", v: r => r.bal, money: true, bold: true }]} />
       <div className="flex justify-between border-t border-slate-200 px-6 py-3 text-sm font-semibold"><span>{bal >= 0 ? "Balance payable" : "Advance with party"}</span><span className="tabular-nums">{inr(Math.abs(bal))}</span></div>
+      {retention > 0 && <div className="px-6 pb-3 text-xs text-ink-500">Retention held {inr(retention)} is not in this balance — it becomes payable when released.</div>}
     </div>
   );
 }

@@ -6,7 +6,7 @@ import { amountInWords, DOC_PRINT_TITLE, lineAmount, savedTax, r2, stateLabel, S
 
 const esc = (s: unknown) => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
 const br = (s: unknown) => esc(s).replace(/\n/g, "<br>");
-const num2 = (v: unknown) => new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n(v));
+const num2 = (v: unknown) => { const x = n(v); return `${x < -0.004 ? "−" : ""}${new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Math.abs(x))}`; };
 const fmtR = (v: number) => String(Math.round(v * 100) / 100);
 /** ₹ on every money figure in the totals box (minus before the ₹) */
 const rs = (v: unknown) => { const x = n(v); return `${x < -0.004 ? "−" : ""}₹${num2(Math.abs(x))}`; };
@@ -26,9 +26,10 @@ const CSS = `
   .half{width:50%;border-right:1px solid #000}.half:last-child{border-right:0}
   .band{background:#f0f0f0;border-top:1px solid #000;border-bottom:1px solid #000;font-weight:bold;padding:4px 12px}
   .addr td{padding:6px 12px;line-height:1.45}.addr .nm{color:#1f5fbf}
-  .items th{border-top:1px solid #000;border-bottom:1px solid #000;border-right:1px solid #000;background:#f0f0f0;padding:5px 6px;font-size:11.5px}
-  .items td{border-right:1px solid #000;border-bottom:1px solid #ccc;padding:6px}
-  .items th:last-child,.items td:last-child{border-right:0}
+  .items th{border-top:1px solid #000;border-bottom:1px solid #000;border-right:1px solid #000;background:#f0f0f0;padding:5px 6px;font-size:11.5px;vertical-align:middle;text-align:center !important}
+  .items td{border-right:1px solid #000;border-bottom:1px solid #000;padding:6px;vertical-align:middle}
+  /* the page frame is the right-hand line; only the real last column drops its own (not the last GST sub-heading) */
+  .items tr > :last-child:not(.sub){border-right:0}
   .r{text-align:right}.c{text-align:center}.desc{color:#333;font-size:11px;margin-top:2px;white-space:pre-wrap}
   .items td,.items th{overflow-wrap:anywhere;padding-left:4px;padding-right:4px}.items td.r,.items th.r,.items td.nw{overflow-wrap:normal;white-space:nowrap}
   .items td.num,.items td.r{font-size:11px}.hsn{font-size:10.5px}.unit{font-size:11px;overflow-wrap:normal !important;word-break:normal}
@@ -36,7 +37,7 @@ const CSS = `
   .items tr,.foot,.foot tr,.foot td,.sign{page-break-inside:avoid;break-inside:avoid}
   @media print{.page{max-width:100%}}
   @media screen and (max-width:620px){body{padding:8px}.hdr td{padding:8px}.logo .box{height:70px}.logo img{max-height:70px}.hdr td.title{font-size:15px !important;white-space:normal !important;width:auto !important;overflow-wrap:anywhere}.hdr td.title .small{white-space:normal !important}.co b{font-size:14px}}
-  .foot{border-top:1px solid #000}.foot>tbody>tr>td{padding:0}
+  .foot{border-top:1px solid #000}.items + .foot{border-top:0}.foot>tbody>tr>td{padding:0}
   .left{width:55%;border-right:1px solid #000;padding:8px 12px !important;line-height:1.5}
   .tot td{padding:4px 12px}.tot .big td{font-weight:bold;border-top:1px solid #000}
   .sign{border-top:1px solid #000;height:90px;text-align:center;vertical-align:bottom !important;padding:8px !important}
@@ -73,7 +74,7 @@ export function salesDocHtml({ doc, items, company, customer, preview }: PrintCt
   const anyDisc = items.some(i => n(i.discount_percent) > 0);
   const anyTax = items.some(i => n(i.gst_percent) > 0);
   const taxCols = !anyTax ? "" : inter ? `<th class="c" colspan="2">IGST</th>` : `<th class="c" colspan="2">CGST</th><th class="c" colspan="2">SGST</th>`;
-  const taxSub = !anyTax ? "" : inter ? `<th class="c">%</th><th class="r">Amt</th>` : `<th class="c">%</th><th class="r">Amt</th><th class="c">%</th><th class="r">Amt</th>`;
+  const taxSub = !anyTax ? "" : inter ? `<th class="c sub">%</th><th class="r sub">Amt</th>` : `<th class="c sub">%</th><th class="r sub">Amt</th><th class="c sub">%</th><th class="r sub">Amt</th>`;
   // column widths (A4): the item column takes what is left, so long descriptions wrap instead of pushing columns off the page
   const taxW = !anyTax ? "" : inter ? `<col style="width:32px"><col style="width:70px">` : `<col style="width:30px"><col style="width:62px"><col style="width:30px"><col style="width:62px">`;
   const cols = `<colgroup><col style="width:34px"><col><col style="width:50px"><col style="width:40px"><col style="width:42px"><col style="width:68px">${anyDisc ? `<col style="width:36px">` : ""}${taxW}<col style="width:80px"></colgroup>`;
@@ -161,22 +162,34 @@ export function paymentReceiptHtml({ txn, allocs, company, customer, preview }: 
   </body></html>`;
 }
 
-/** Customer statement (Zoho "Statement of Accounts"). lines: {date, type, ref, details, debit, credit}. */
-export function statementHtml({ company, customer, from, to, opening, lines }: { company: Row; customer: Row; from: string; to: string; opening: number; lines: Row[] }) {
-  let bal = opening;
+/** Statement of accounts (Zoho style) — customers, and suppliers / contractors.
+ *  lines: {date, type, ref, details, debit, credit}. Customer: debit = invoice, credit = receipt (balance = due from customer).
+ *  Supplier / contractor: debit = bill, credit = payment made (balance = payable; below zero = advance paid). */
+export function statementHtml({ company, customer, from, to, opening, lines, kind = "customer", retention = 0 }:
+  { company: Row; customer: Row; from: string; to: string; opening: number; lines: Row[]; kind?: "customer" | "supplier" | "contractor"; retention?: number }) {
+  const party = kind !== "customer";
+  let bal = r2(opening);
   const rows = lines.map(l => { bal = r2(bal + n(l.debit) - n(l.credit));
-    return `<tr><td>${fmtDate(l.date)}</td><td>${esc(l.type)}</td><td>${esc(l.ref)}</td><td>${esc(l.details ?? "")}</td><td class="r">${n(l.debit) ? num2(l.debit) : ""}</td><td class="r">${n(l.credit) ? num2(l.credit) : ""}</td><td class="r">${num2(bal)}</td></tr>`; }).join("");
-  const inv = lines.reduce((s, l) => s + n(l.debit), 0), rec = lines.reduce((s, l) => s + n(l.credit), 0);
-  return `<!doctype html><html><head><meta charset="utf-8"><title>Statement ${esc(customer.name)}</title><style>${CSS}${pageFooterCss(`${(company.company_name ?? "").toUpperCase()} · Statement · ${customer.name ?? ""}`)}</style></head><body>
+    return `<tr><td class="nw">${fmtDate(l.date)}</td><td>${esc(l.type)}</td><td class="nw">${esc(l.ref)}</td><td>${esc(l.details ?? "")}</td><td class="r">${n(l.debit) ? num2(l.debit) : ""}</td><td class="r">${n(l.credit) ? num2(l.credit) : ""}</td><td class="r">${num2(bal)}</td></tr>`; }).join("");
+  const inv = r2(lines.reduce((s, l) => s + n(l.debit), 0)), rec = r2(lines.reduce((s, l) => s + n(l.credit), 0));
+  const close = r2(opening + inv - rec);
+  const L = party
+    ? { inv: "Bills Amount", rec: "Amount Paid", due: close < 0 ? "Advance Paid" : "Balance Payable", amt: "Bills", pay: "Payments" }
+    : { inv: "Invoiced Amount", rec: "Amount Received", due: "Balance Due", amt: "Amount", pay: "Payments" };
+  const dueVal = party && close < 0 ? -close : close;
+  const kindLabel = kind === "supplier" ? "Supplier" : kind === "contractor" ? "Contractor" : "";
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Statement ${esc(customer.name)}</title><style>${CSS}
+    .stmt td{vertical-align:middle}${pageFooterCss(`${(company.company_name ?? "").toUpperCase()} · Statement · ${customer.name ?? ""}`)}</style></head><body>
   <div class="page">
     <table class="hdr"><tr>${companyBlock(company)}<td class="title" style="font-size:19px;white-space:normal;width:32%;line-height:1.2">STATEMENT OF ACCOUNTS<div class="small" style="font-size:12px">${fmtDate(from)} To ${fmtDate(to)}</div></td></tr></table>
-    <table class="grid"><tr><td class="half" style="padding:10px 12px"><div class="muted">To</div><div style="color:#1f5fbf">${esc(customer.name)}</div>${br(customer.address)}${customer.gstin ? `<br>GSTIN ${esc(customer.gstin)}` : ""}</td>
+    <table class="grid"><tr><td class="half" style="padding:10px 12px"><div class="muted">To${kindLabel ? ` (${kindLabel})` : ""}</div><div style="color:#1f5fbf">${esc(customer.name)}</div>${br(customer.address)}${customer.gstin ? `<br>GSTIN ${esc(customer.gstin)}` : ""}</td>
       <td class="half" style="padding:0"><div class="band">Account Summary</div><table class="tot">
-        <tr><td>Opening Balance</td><td class="r">₹${num2(opening)}</td></tr><tr><td>Invoiced Amount</td><td class="r">₹${num2(inv)}</td></tr>
-        <tr><td>Amount Received</td><td class="r">₹${num2(rec)}</td></tr><tr class="big"><td>Balance Due</td><td class="r">₹${num2(opening + inv - rec)}</td></tr></table></td></tr></table>
-    <table class="items"><thead><tr><th style="text-align:left">Date</th><th style="text-align:left">Transactions</th><th style="text-align:left">Ref</th><th style="text-align:left">Details</th><th class="r">Amount</th><th class="r">Payments</th><th class="r">Balance</th></tr></thead>
-      <tbody><tr><td>${fmtDate(from)}</td><td>***Opening Balance***</td><td></td><td></td><td class="r">${num2(opening)}</td><td></td><td class="r">${num2(opening)}</td></tr>${rows}</tbody>
-      <tfoot><tr><td colspan="6" class="r"><b>Balance Due</b></td><td class="r"><b>₹${num2(bal)}</b></td></tr></tfoot></table>
+        <tr><td>Opening Balance</td><td class="r">₹${num2(opening)}</td></tr><tr><td>${L.inv}</td><td class="r">₹${num2(inv)}</td></tr>
+        <tr><td>${L.rec}</td><td class="r">₹${num2(rec)}</td></tr><tr class="big"><td>${L.due}</td><td class="r">₹${num2(dueVal)}</td></tr>
+        ${party && retention > 0.004 ? `<tr><td class="small">Retention held (not yet payable)</td><td class="r small">₹${num2(retention)}</td></tr>` : ""}</table></td></tr></table>
+    <table class="items stmt"><thead><tr><th>Date</th><th>Transactions</th><th>Ref</th><th>Details</th><th>${L.amt}</th><th>${L.pay}</th><th>Balance</th></tr></thead>
+      <tbody><tr><td class="nw">${fmtDate(from)}</td><td>***Opening Balance***</td><td></td><td></td><td class="r">${num2(opening)}</td><td></td><td class="r">${num2(opening)}</td></tr>${rows}</tbody>
+      <tfoot><tr><td colspan="6" class="r"><b>${L.due}</b></td><td class="r"><b>₹${num2(party ? Math.abs(bal) : bal)}</b></td></tr></tfoot></table>
   </div><script>window.onload=()=>{window.focus();window.print()}</script></body></html>`;
 }
 

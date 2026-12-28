@@ -23,6 +23,7 @@ const CSS = `
   .box{border:1px solid #e2e8f0;border-radius:6px;padding:10px 12px;margin-top:12px;display:flex;gap:30px;flex-wrap:wrap}
   .sig{height:65px;display:flex;align-items:center;justify-content:center;margin:6px 0 2px}.sig img{max-height:65px;max-width:210px;object-fit:contain}
   tfoot td{font-weight:600;background:#f8fafc}.tot td{border:0;background:none}
+  tr.lead td{font-weight:600;background:#f8fafc}tr.tail td{font-weight:700;background:#eef2f7;border-top:1.5px solid #1e2235;border-bottom:1.5px solid #1e2235}
   tr{page-break-inside:avoid}thead{display:table-header-group}
   .foot{margin-top:14px;font-size:10.5px;color:#64748b}`;
 
@@ -48,14 +49,16 @@ export function companyHeader(company: Row | undefined, title: string, right = "
 export interface PrintCol { header: string; align?: "left" | "right"; money?: boolean; total?: boolean }
 
 /** A list printed like a report. `cells` are the values already as text / numbers. */
-export function printList(opts: { company?: Row; title: string; subtitle?: string; cols: PrintCol[]; rows: (string | number | null | undefined)[][]; note?: string }) {
+type PCell = string | number | null | undefined;
+export function printList(opts: { company?: Row; title: string; subtitle?: string; cols: PrintCol[]; rows: PCell[][]; note?: string; lead?: PCell[]; tail?: PCell[] }) {
   const { cols, rows } = opts;
   const landscape = cols.length > 7;
-  const fmt = (c: PrintCol, v: unknown) => c.money ? inr(n(v)) : esc(v ?? "");
+  const fmt = (c: PrintCol, v: unknown) => c.money ? (v === "" || v == null ? "" : inr(n(v))) : esc(v ?? "");
   const head = cols.map(c => `<th class="${c.money || c.align === "right" ? "r" : ""}">${esc(c.header)}</th>`).join("");
-  const body = rows.map(r => `<tr>${r.map((v, i) => `<td class="${cols[i].money || cols[i].align === "right" ? "r nw" : ""}">${fmt(cols[i], v)}</td>`).join("")}</tr>`).join("");
+  const fixedRow = (r: PCell[], cls: string) => `<tr class="${cls}">${r.map((v, i) => `<td class="${cols[i].money || cols[i].align === "right" ? "r nw" : ""}">${fmt(cols[i], v)}</td>`).join("")}</tr>`;
+  const body = (opts.lead ? fixedRow(opts.lead, "lead") : "") + rows.map(r => `<tr>${r.map((v, i) => `<td class="${cols[i].money || cols[i].align === "right" ? "r nw" : ""}">${fmt(cols[i], v)}</td>`).join("")}</tr>`).join("");
   const hasTot = cols.some(c => c.total);
-  const foot = hasTot ? `<tfoot><tr>${cols.map((c, i) => `<td class="${c.money || c.align === "right" ? "r nw" : ""}">${c.total ? (c.money ? inr(rows.reduce((s, r) => s + n(r[i]), 0)) : qty(rows.reduce((s, r) => s + n(r[i]), 0))) : i === 0 ? `Total (${rows.length})` : ""}</td>`).join("")}</tr></tfoot>` : "";
+  const foot = hasTot ? `<tfoot><tr>${cols.map((c, i) => `<td class="${c.money || c.align === "right" ? "r nw" : ""}">${c.total ? (c.money ? inr(rows.reduce((s, r) => s + n(r[i]), 0)) : qty(rows.reduce((s, r) => s + n(r[i]), 0))) : i === 0 ? `Total (${rows.length})` : ""}</td>`).join("")}</tr>${opts.tail ? fixedRow(opts.tail, "tail") : ""}</tfoot>` : (opts.tail ? `<tfoot>${fixedRow(opts.tail, "tail")}</tfoot>` : "");
   const right = `<div class=small>${esc(opts.subtitle || `As on ${fmtDate(todayISO())}`)}</div>`;
   return openPrint(opts.title, `${companyHeader(opts.company, opts.title, right)}
     <table><thead><tr>${head}</tr></thead><tbody>${body}</tbody>${foot}</table>

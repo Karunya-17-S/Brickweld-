@@ -11,10 +11,13 @@ import { useForms } from "@/components/FormHost";
 import { quickEditable } from "@/components/forms/money";
 import { BillsTable } from "./Projects";
 import { groupWageBatches } from "@/lib/batches";
+import { balanceBefore, countsInBalance, withRunning } from "@/lib/accountBal";
 import { GstLines, GstTypeSelect, type GstType } from "@/components/gst";
 import { printBill } from "@/lib/printDoc";
 import { ImportDialog } from "@/components/ImportDialog";
 import { useCompany } from "@/components/forms/sales";
+import { statementHtml, openPrint as openStatement } from "@/lib/salesPrint";
+import { partyStatementLines } from "@/lib/sales";
 
 type Tab = "overview" | "transactions" | "payables" | "bills" | "receivables" | "expenses" | "capital" | "cash";
 
@@ -102,24 +105,25 @@ function CashBook({ fixedCategories, title }: { fixedCategories?: string[]; titl
   });
   const accounts = useAccounts();
   const acc = (accounts.data ?? []).find(a => a.id === account);
-  // opening balance for running balance (only when one account is selected)
-  const opening = useList("v_transactions", { select: "id,amount,direction,is_void", eq: { account_id: account }, lte: { txn_date: from }, enabled: !!account && !category && !project });
+  // running balance only for one whole account (no type / project / category filter): then the list reads like a
+  // bank statement — oldest first, Opening balance at the top, Closing balance at the bottom (same rule as Bank & cash).
+  const running = !!account && !category && !project && !expCat && !fixedCategories;
+  const prior = useList("v_transactions", { select: "id,amount,direction,is_void,txn_date", eq: { account_id: account }, lt: { txn_date: from }, enabled: running });
+  const openBal = running && acc ? balanceBefore(acc, prior.data ?? [], from) : 0;
   const rows = useMemo(() => {
     // a team wage payment (batch) is one line — one bank / petty cash entry
-    let list2 = groupWageBatches((list.data ?? []).filter(r => showVoid || !r.is_void));
-    if (account && !category && !project && !expCat && acc) {
-      const before = (opening.data ?? []).filter(r => !r.is_void && !(list.data ?? []).some(x => x.id === r.id))
-        .reduce((s, r) => s + (r.direction === "in" ? n(r.amount) : -n(r.amount)), 0) + (from >= acc.opening_date ? n(acc.opening_balance) : 0);
-      let bal = before;
-      list2 = list2.map(r => { if (!r.is_void) bal += r.direction === "in" ? n(r.amount) : -n(r.amount); return { ...r, running: bal }; });
-    }
-    return [...list2].reverse();
-  }, [list.data, opening.data, showVoid, account, category, project, expCat, acc, from]);
+    const list2 = groupWageBatches((list.data ?? []).filter(r => showVoid || !r.is_void));
+    // entries dated before the opening date are already inside the opening balance: not listed, so the totals tie
+    if (running && acc) return withRunning(acc, openBal, list2.filter(r => countsInBalance(acc, r.txn_date))) as Row[];
+    return [...list2].reverse();   // all accounts / filtered: newest first, no balance column
+  }, [list.data, showVoid, running, acc, openBal]);
+  const closeBal = useMemo(() => { const last = [...rows].reverse().find(r => r.running != null); return last ? n(last.running) : openBal; }, [rows, openBal]);
   useEffect(() => {
     const id = sp.get("id");
     if (id && list.data) { const r = rows.find(x => x.id === id || (x.lines as Row[] | undefined)?.some(l => l.id === id)); if (r) setOpen(r); }
   }, [sp, list.data, rows]);
-  const running = !!account && !category && !project && !expCat;
+  const period = `${fmtDate(from)} to ${fmtDate(to)}`;
+  const preOpening = running && acc ? groupWageBatches((list.data ?? []).filter(r => !r.is_void && !countsInBalance(acc, r.txn_date))).length : 0;
   const cols: Col[] = [
     { key: "txn_date", header: "Date", render: r => fmtDate(r.txn_date) },
     { key: "txn_no", header: "No.", render: r => <span className="link">{r.txn_no}</span> },
@@ -129,9 +133,10 @@ function CashBook({ fixedCategories, title }: { fixedCategories?: string[]; titl
     { key: "project_code", header: "Project" },
     { key: "account_name", header: "Account" },
     { key: "mode", header: "Mode", value: r => MODE_LABEL[r.mode] },
-    { key: "in", header: "In", money: true, total: true, value: r => r.direction === "in" && !r.is_void ? n(r.amount) : 0, render: r => r.direction === "in" ? <span className="text-emerald-700">{inr(r.amount)}</span> : "" },
-    { key: "out", header: "Out", money: true, total: true, value: r => r.direction === "out" && !r.is_void ? n(r.amount) : 0, render: r => r.direction === "out" ? inr(r.amount) : "" },
-    ...(running ? [{ key: "running", header: "Balance", money: true } as Col] : []),
+    { key: "in", header: "In", money: true, total: true, value: r => r.direction === "in" && !r.is_void ? n(r.amount) : null, render: r => r.direction === "in" ? <span className="text-emerald-700">{inr(r.amount)}</span> : "" },
+    { key: "out", header: "Out", money: true, total: true, value: r => r.direction === "out" && !r.is_void ? n(r.amount) : null, render: r => r.direction === "out" ? inr(r.amount) : "" },
+    ...(running ? [{ key: "running", header: "Balance", money: true, value: r => r.running == null ? "" : n(r.running),
+      render: r => r.running == null ? <span className="text-xs text-ink-400" title="Dated before the account's opening date — already inside the opening balance">before opening</span> : inr(r.running) } as Col] : []),
   ];
   return (
     <div>
@@ -145,7 +150,11 @@ function CashBook({ fixedCategories, title }: { fixedCategories?: string[]; titl
         <label className="flex items-center gap-1.5 pb-2 text-sm text-ink-600"><input type="checkbox" checked={showVoid} onChange={e => setShowVoid(e.target.checked)} /> Show void</label>
       </Toolbar>
       {project && <div className="border-b border-amber-100 bg-amber-50 px-6 py-1.5 text-xs text-amber-800">Showing only entries tagged to the selected project. Account balances (Bank & cash tab) are always company-wide.</div>}
-      <DataTable rows={rows} cols={cols} loading={list.isLoading} onRowClick={setOpen} exportName={title ?? "cash_book"} rowClass={r => r.is_void ? "opacity-50" : undefined}
+      {preOpening > 0 && <div className="border-b border-amber-100 bg-amber-50 px-6 py-1.5 text-xs text-amber-800" data-testid="pre-opening-note">{preOpening} entr{preOpening > 1 ? "ies" : "y"} dated before {fmtDate(acc?.opening_date)} (the {acc?.name} opening balance date) {preOpening > 1 ? "are" : "is"} not listed — already inside the opening balance. To count {preOpening > 1 ? "them" : "it"}, set an earlier opening date in Masters → Accounts.</div>}
+      <DataTable rows={rows} cols={cols} loading={list.isLoading || (running && prior.isLoading)} onRowClick={setOpen} exportName={title ?? "cash_book"} rowClass={r => r.is_void ? "opacity-50" : undefined}
+        printTitle={fixedCategories ? "Expenses" : "Cash book"} printSubtitle={[running && acc ? acc.name : account ? acc?.name : "All accounts", period].filter(Boolean).join(" · ")}
+        leadRow={running ? { txn_date: fmtDate(from), who: "Opening balance", running: openBal } : undefined}
+        tailRow={running ? { txn_date: fmtDate(to), who: "Closing balance", running: closeBal } : undefined}
         toolbar={fixedCategories && <button className="btn-primary py-1.5" onClick={() => openForm("expense")}><Plus className="h-4 w-4" /> Expense</button>}
         emptyTitle="No entries in this period" />
       <TxnDrawer txn={open} onClose={() => { setOpen(null); if (sp.get("id")) setSp(p => { const x = new URLSearchParams(p); x.delete("id"); return x; }); }} />
@@ -336,6 +345,7 @@ export function PartyDrawer({ partyId, onClose }: { partyId: string | null; onCl
   const pays = useList("v_transactions", { eq: { party_id: partyId }, order: [{ col: "txn_date", asc: false }], enabled: !!partyId });
   const [txn, setTxn] = useState<Row | null>(null);
   if (!partyId || !p) return null;
+  const payRows = (pays.data ?? []).filter(x => ["supplier_payment", "contractor_payment"].includes(x.category));
   return (
     <Drawer open onClose={onClose} width="max-w-5xl" title={p.name} subtitle={<span className="capitalize">{p.type}{p.phone ? ` · ${p.phone}` : ""}{p.gstin ? ` · GSTIN ${p.gstin}` : ""}</span>}
       actions={<button className="btn-primary py-1.5" onClick={() => openForm("payment", { partyType: p.type, partyId: p.id })}>Record payment</button>}>
@@ -346,19 +356,56 @@ export function PartyDrawer({ partyId, onClose }: { partyId: string | null; onCl
           <Stat label="Unused credits (advance)" value={inr(p.unused_credits)} tone={n(p.unused_credits) > 0 ? "amber" : undefined} />
           <Stat label="Retention held" value={inr(p.retention_held)} />
         </div>
-        <Section title="Bills"><BillsTable rows={bills.data} loading={bills.isLoading} /></Section>
+        <Section title="Bills"><BillsTable rows={bills.data} loading={bills.isLoading} title={`Bills — ${p.name}`} /></Section>
         <Section title="Payments">
-          <DataTable rows={(pays.data ?? []).filter(x => ["supplier_payment", "contractor_payment"].includes(x.category))} search={false} onRowClick={setTxn} rowClass={r => r.is_void ? "opacity-50" : undefined}
+          <DataTable rows={payRows} search={false} onRowClick={setTxn} rowClass={r => r.is_void ? "opacity-50" : undefined}
+            exportName={`payments_${String(p.name).replace(/\W+/g, "_").toLowerCase()}`} printTitle={`Payments — ${p.name}`} printSubtitle={`As on ${fmtDate(todayISO())} · void payments are not counted`}
             cols={[
               { key: "txn_date", header: "Date", render: r => fmtDate(r.txn_date) }, { key: "txn_no", header: "No.", render: r => <span className="link">{r.txn_no}</span> },
               { key: "account_name", header: "From" }, { key: "reference", header: "Ref" },
-              { key: "amount", header: "Amount", money: true, total: true, value: r => r.is_void ? 0 : n(r.amount) },
-              { key: "applied", header: "Applied", money: true }, { key: "unapplied", header: "Advance left", money: true, render: r => n(r.unapplied) > 0 ? <Badge tone="amber">{inr(r.unapplied)}</Badge> : "—" },
+              { key: "amount", header: "Amount", money: true, total: true, value: r => r.is_void ? null : n(r.amount), render: r => <span>{inr(r.amount)}{r.is_void && <Badge>Void</Badge>}</span> },
+              { key: "applied", header: "Applied", money: true, total: true, value: r => r.is_void ? null : n(r.applied) },
+              { key: "unapplied", header: "Advance left", money: true, total: true, value: r => r.is_void || !(n(r.unapplied) > 0) ? null : n(r.unapplied), render: r => n(r.unapplied) > 0 && !r.is_void ? <Badge tone="amber">{inr(r.unapplied)}</Badge> : "—" },
+              { key: "void_note", header: "Status", hideOnScreen: true, value: r => r.is_void ? "Void (not counted)" : "" },
             ]} emptyTitle="No payments yet" />
         </Section>
+        <PartyStatementSection party={p} bills={bills.data ?? []} pays={payRows} />
       </div>
       <TxnDrawer txn={txn} onClose={() => setTxn(null)} />
     </Drawer>
+  );
+}
+
+/** Supplier / contractor statement of accounts: opening, bills (+), payments made (−), running balance, payable or advance. */
+function PartyStatementSection({ party, bills, pays }: { party: Row; bills: Row[]; pays: Row[] }) {
+  const company = useCompany().data?.[0];
+  const pRow = useList("parties", { select: "id,name,address,gstin,type", eq: { id: party.id } }).data?.[0];
+  const [from, setFrom] = useState(() => { const d = new Date(); const y = d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1; return `${y}-04-01`; });
+  const [to, setTo] = useState(todayISO());
+  const all = partyStatementLines(bills, pays).filter(l => l.date <= to);
+  const opening = Math.round(all.filter(l => l.date < from).reduce((s, l) => s + l.debit - l.credit, 0) * 100) / 100;
+  const lines = all.filter(l => l.date >= from);
+  let bal = opening;
+  const shown: Row[] = lines.map(l => { bal = Math.round((bal + l.debit - l.credit) * 100) / 100; return { ...l, bal } as Row; });
+  const print = () => openStatement(statementHtml({ company: company ?? {}, customer: { ...(pRow ?? {}), name: party.name }, from, to, opening, lines,
+    kind: party.type === "contractor" ? "contractor" : "supplier", retention: n(party.retention_held) }));
+  return (
+    <Section title="Statement of accounts" actions={<button className="btn-secondary py-1.5" onClick={print} disabled={!company}><Printer className="h-4 w-4" /> Print / PDF</button>}>
+      <div className="flex flex-wrap gap-3 border-b border-slate-100 px-4 py-3">
+        <MiniField label="From"><Input type="date" className="w-40 py-1.5" value={from} onChange={e => setFrom(e.target.value)} /></MiniField>
+        <MiniField label="To"><Input type="date" className="w-40 py-1.5" value={to} onChange={e => setTo(e.target.value)} /></MiniField>
+      </div>
+      <table className="w-full text-sm" data-testid="party-statement">
+        <thead><tr className="bg-slate-50"><th className="th">Date</th><th className="th">Transaction</th><th className="th">Ref</th><th className="th">Details</th><th className="th text-right">Bills</th><th className="th text-right">Payments</th><th className="th text-right">Balance</th></tr></thead>
+        <tbody>
+          <tr className="border-t border-slate-100"><td className="px-4 py-2">{fmtDate(from)}</td><td className="px-4 py-2 italic text-ink-500">Opening balance</td><td /><td /><td /><td /><td className="px-4 py-2 text-right tabular-nums">{inr(opening)}</td></tr>
+          {shown.map((l, i) => <tr key={i} className="border-t border-slate-100"><td className="whitespace-nowrap px-4 py-2">{fmtDate(l.date)}</td><td className="px-4 py-2">{l.type}</td><td className="px-4 py-2">{l.ref}</td><td className="px-4 py-2 text-ink-500">{l.details}</td>
+            <td className="px-4 py-2 text-right tabular-nums">{l.debit ? inr(l.debit) : ""}</td><td className="px-4 py-2 text-right tabular-nums">{l.credit ? inr(l.credit) : ""}</td><td className="px-4 py-2 text-right tabular-nums">{inr(l.bal)}</td></tr>)}
+        </tbody>
+        <tfoot><tr className="border-t border-slate-200 bg-slate-50 font-semibold"><td colSpan={6} className="px-4 py-2.5 text-right" data-testid="party-statement-label">{bal < 0 ? "Advance paid" : "Balance payable"}</td><td className="px-4 py-2.5 text-right tabular-nums" data-testid="party-statement-close">{inr(Math.abs(bal))}</td></tr></tfoot>
+      </table>
+      {n(party.retention_held) > 0 && <div className="px-4 py-2 text-xs text-ink-500">Retention held {inr(party.retention_held)} is not in this balance — it becomes payable when released.</div>}
+    </Section>
   );
 }
 
@@ -528,8 +575,8 @@ function Capital() {
           { key: "txn_date", header: "Date", render: r => fmtDate(r.txn_date) }, { key: "txn_no", header: "No." },
           { key: "category", header: "Type", value: r => CATEGORY_LABEL[r.category], render: r => <>{CATEGORY_LABEL[r.category]}{r.is_void && <Badge>Void</Badge>}</> },
           { key: "account_name", header: "Account" }, { key: "description", header: "Notes" },
-          { key: "in", header: "In", money: true, total: true, value: r => r.direction === "in" && !r.is_void ? n(r.amount) : 0, render: r => r.direction === "in" ? inr(r.amount) : "" },
-          { key: "out", header: "Out", money: true, total: true, value: r => r.direction === "out" && !r.is_void ? n(r.amount) : 0, render: r => r.direction === "out" ? inr(r.amount) : "" },
+          { key: "in", header: "In", money: true, total: true, value: r => r.direction === "in" && !r.is_void ? n(r.amount) : null, render: r => r.direction === "in" ? inr(r.amount) : "" },
+          { key: "out", header: "Out", money: true, total: true, value: r => r.direction === "out" && !r.is_void ? n(r.amount) : null, render: r => r.direction === "out" ? inr(r.amount) : "" },
         ]} emptyTitle="No MD investments or drawings yet" emptyHint="Record capital the MD puts into the business — split across bank and petty cash if needed." />
       <TxnDrawer txn={open} onClose={() => setOpen(null)} />
     </div>
