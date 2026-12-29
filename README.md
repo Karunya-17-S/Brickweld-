@@ -109,6 +109,7 @@ supabase/migrations/0016_salary_paydays_roundoff_imports.sql
 supabase/migrations/0017_salary_loss_of_pay.sql
 supabase/migrations/0018_gst_halves_po_roundoff_carried_salary.sql
 supabase/migrations/0019_advance_no_site.sql
+supabase/migrations/0020_round_off_no_limit.sql
 ```
 
 Each one should say *Success*.

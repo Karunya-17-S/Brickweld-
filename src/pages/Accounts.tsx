@@ -516,10 +516,10 @@ export function BillDrawer({ bill: given, onClose }: { bill: Row | null; onClose
         message={<>The {inr(bill.balance)} left open is added to the round-off line, so the bill shows as paid. Taxable value and GST do not change. This is recorded in the audit log{role !== "md" ? " and the MD is notified" : ""}.</>}
         busy={closeRo.isPending} onConfirm={r => closeRo.mutate(r, { onSuccess: () => setAct(null) })} />
       <Modal open={!!ro} onClose={() => setRo(null)} width="max-w-sm" title="Round off"
-        footer={<><button className="btn-secondary" onClick={() => setRo(null)}>Cancel</button><button className="btn-primary" disabled={saveRo.isPending || (!ro?.auto && Math.abs(n(ro?.amount)) > 10)} onClick={() => saveRo.mutate(undefined, { onSuccess: () => setRo(null) })}>Save</button></>}>
+        footer={<><button className="btn-secondary" onClick={() => setRo(null)}>Cancel</button><button className="btn-primary" disabled={saveRo.isPending} onClick={() => saveRo.mutate(undefined, { onSuccess: () => setRo(null) })}>Save</button></>}>
         <div className="space-y-3 text-sm">
           <label className="flex items-center gap-2"><input type="checkbox" checked={!!ro?.auto} onChange={e => setRo({ ...ro, auto: e.target.checked })} /> Round to the whole rupee</label>
-          {!ro?.auto && <Field label="Round off (₹, + or −)" hint="At most ₹10 either way. Only the payable changes; taxable value and GST stay as billed."><MoneyInput aria-label="Round off amount" value={ro?.amount ?? ""} onChange={v => setRo({ ...ro, amount: v })} /></Field>}
+          {!ro?.auto && <Field label="Round off (₹, + or −)" hint="Any amount, + or −. Only the payable changes; taxable value and GST stay as billed."><MoneyInput aria-label="Round off amount" min="-9999999" value={ro?.amount ?? ""} onChange={v => setRo({ ...ro, amount: v })} /></Field>}
           <Field label="Note"><Input value={ro?.note ?? ""} onChange={e => setRo({ ...ro, note: e.target.value })} placeholder="e.g. supplier rounded down" /></Field>
         </div>
       </Modal>

@@ -176,6 +176,23 @@ with sync_playwright() as p:
     html, pages = popup(acc, lambda: acc.get_by_role("button", name="PDF / Print").first.click(), "quote")
     check("Quote prints", "QUOTE" in html.upper())
 
+    print("\nPO round-off: any amount (client's PO 10,096 → −96 → 10,000)")
+    acc.goto(BASE + "/materials?tab=po"); acc.wait_for_load_state("networkidle")
+    acc.locator("main").get_by_role("button", name="Purchase order").first.click(); acc.wait_for_timeout(600)
+    d = acc.get_by_role("dialog").last
+    fld = lambda lbl: d.locator("label", has_text=lbl).locator("input, select, textarea").first
+    fld("Supplier").select_option(index=1); fld("Project / site").select_option(index=1); acc.wait_for_timeout(300)
+    d.locator("tbody input").first.fill("tilesb/w (12:18)"); d.locator("tbody input[type=number]").first.fill("232")
+    d.locator("tbody input[inputmode=decimal]").first.fill("38")
+    gst = d.locator("tbody select").nth(1)
+    gst.select_option("0")
+    d.get_by_label("Round off").uncheck() if d.get_by_role("checkbox").count() == 0 else d.get_by_role("checkbox").first.uncheck()
+    d.get_by_label("Round off").last.fill("-16")
+    acc.wait_for_timeout(300)
+    check("Round off −16 accepted (no ₹10 message) → total ₹8,800.00", d.get_by_test_id("po-total").inner_text() == "₹8,800.00" and "At most ₹10" not in d.inner_text(), d.get_by_test_id("po-total").inner_text())
+    d.get_by_role("button", name="Save").click(); acc.wait_for_timeout(1500)
+    check("Saved with round off −16", sql("SELECT round_off||'|'||total FROM purchase_orders ORDER BY created_at DESC LIMIT 1") == "-16.00|8800.00")
+
     check("No page errors", not acc._errs, "; ".join(acc._errs[:3]))
     b.close()
 

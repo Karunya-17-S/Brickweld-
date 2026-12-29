@@ -549,7 +549,11 @@ console.log("\n18. 22 Dec: office salary, days for pay, wage payment without sit
   await must("acc", "SELECT set_bill_round_off($1,-0.76,'Bank paid 8,870')", [rb.id]);
   b = await one("acc", "SELECT subtotal::float s, tax_amount::float t, round_off::float r, total::float tot FROM bills WHERE id=$1", [rb.id]);
   check("Round off set to −0.76 → payable 8,870.00; taxable and GST unchanged", b.s === 7517.6 && b.t === 1353.16 && b.r === -0.76 && b.tot === 8870, J(b));
-  check("Round off over ₹10 is refused", !!(await as("acc", "SELECT set_bill_round_off($1,-15,'x')", [rb.id])).error);
+  // 29 Dec: no ₹10 limit — any amount typed; only a total below zero is refused
+  await must("acc", "SELECT set_bill_round_off($1,-70.76,'Discount agreed')", [rb.id]);
+  check("Round off −70.76 (over ₹10) accepted → 8,800.00", Number((await one("acc", "SELECT total FROM bills WHERE id=$1", [rb.id])).total) === 8800);
+  check("Round off that makes the total below zero is refused", !!(await as("acc", "SELECT set_bill_round_off($1,-9000,'x')", [rb.id])).error);
+  await must("acc", "SELECT set_bill_round_off($1,-0.76,'Bank paid 8,870')", [rb.id]);
   check("Supervisor cannot change round off", !!(await as("sup", "SELECT set_bill_round_off($1,0,'x')", [rb.id])).error);
   // an older-style bill with 0.77 left open after payment
   const ob = await one("acc", "SELECT save_bill_gst(NULL,$1,$2) id", [{ bill_type: "supplier", party_id: sup.id, project_id: proj.id, bill_date: "2026-12-10", gst_type: "intra", round_off: "0" },
@@ -574,9 +578,13 @@ console.log("\n18. 22 Dec: office salary, days for pay, wage payment without sit
   await must("acc", "SELECT save_purchase_order_gst($1,$2,$3)", [po16.id, { project_id: proj.id, supplier_id: sup.id, po_date: "2026-12-24", gst_type: "intra", round_off: "0" },
     [{ material_name: "paint - 20 Ltr", unit: "nos", qty: 1, rate: 159, gst_percent: 18 }]]);
   check("PO round off typed 0 → 187.62", Number((await one("acc", "SELECT total FROM purchase_orders WHERE id=$1", [po16.id])).total) === 187.62);
-  check("PO round off over ₹10 refused", !!(await as("acc", "SELECT save_purchase_order_gst($1,$2,$3)", [po16.id, { project_id: proj.id, supplier_id: sup.id, gst_type: "intra", round_off: "11" },
+  // client's PO: 10,096.00 with round off −96 → 10,000.00 (no ₹10 limit)
+  const po96 = await one("acc", "SELECT save_purchase_order_gst(NULL,$1,$2) id", [{ project_id: proj.id, supplier_id: sup.id, po_date: "2026-12-29", gst_type: "intra", round_off: "-96" },
+    [{ material_name: "tilesb/w (12:18)", unit: "nos", qty: 232, rate: 38, gst_percent: 0 }, { material_name: "Tiles b/F (1:1)", unit: "nos", qty: 32, rate: 40, gst_percent: 0 }]]);
+  check("PO 10,096 with round off −96 → 10,000.00", J(await one("acc", "SELECT subtotal::float s, round_off::float r, total::float t FROM purchase_orders WHERE id=$1", [po96.id])) === J({ s: 10096, r: -96, t: 10000 }));
+  check("PO round off below zero total refused", !!(await as("acc", "SELECT save_purchase_order_gst($1,$2,$3)", [po16.id, { project_id: proj.id, supplier_id: sup.id, gst_type: "intra", round_off: "-200" },
     [{ material_name: "paint - 20 Ltr", unit: "nos", qty: 1, rate: 159, gst_percent: 18 }]])).error);
-  check("Old POs keep their totals (round-off off)", Number((await one("md", "SELECT count(*) n FROM purchase_orders WHERE id<>$1 AND round_off<>0", [po16.id])).n) === 0);
+  check("Old POs keep their totals (round-off off)", Number((await one("md", "SELECT count(*) n FROM purchase_orders WHERE id NOT IN ($1,$2) AND round_off<>0", [po16.id, po96.id])).n) === 0);
   const big = await one("acc", "SELECT save_bill_gst(NULL,$1,$2) id", [{ bill_type: "supplier", party_id: sup.id, project_id: proj.id, bill_date: "2026-12-10", gst_type: "intra" }, [{ description: "Bricks", qty: 1, rate: 1000 }]]);
   await must("acc", "SELECT record_payment($1)", [{ category: "supplier_payment", account_id: bank.id, txn_date: "2026-12-11", amount: 900, party_id: sup.id, allocations: [{ bill_id: big.id, amount: 900 }] }]);
   check("A balance over ₹10 cannot be closed with round-off", !!(await as("acc", "SELECT close_bill_round_off($1,'x')", [big.id])).error);

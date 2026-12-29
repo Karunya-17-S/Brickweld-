@@ -97,11 +97,11 @@ export function POForm({ open, onClose, initial, fromIndent }: Base & { initial?
     const sub = r2(items.reduce((s, i) => s + r2(n(i.qty) * n(i.rate)), 0));
     const tax = r2(items.reduce((s, i) => s + lineGst(n(i.qty) * n(i.rate), n(i.gst_percent), gstType), 0));
     const pre = r2(sub + tax);
-    // round off: to the whole rupee by default, or typed (at most ₹10)
+    // round off: to the whole rupee by default, or any amount typed
     const ro = h.ro_auto !== false ? r2(Math.round(pre) - pre) : n(h.round_off);
     return { sub, tax, ro, total: r2(pre + ro) };
   }, [items, gstType, h.ro_auto, h.round_off]);
-  const roBad = h.ro_auto === false && Math.abs(n(h.round_off)) > 10;
+  const roBad = totals.total < 0;
   const save = useAction(() => rpc<string>("save_purchase_order_gst", {
     p_id: initial?.id ?? null, p_header: { project_id: h.project_id, supplier_id: h.supplier_id, po_date: h.po_date, expected_date: h.expected_date, terms: h.terms, notes: h.notes, request_id: h.request_id,
       gst_type: gstType, round_off: h.ro_auto !== false ? "" : String(n(h.round_off)) },
@@ -149,9 +149,9 @@ export function POForm({ open, onClose, initial, fromIndent }: Base & { initial?
               <div className="flex items-center justify-between gap-2">
                 <label className="flex items-center gap-1 text-ink-500"><input type="checkbox" checked={h.ro_auto !== false} onChange={e => setH({ ...h, ro_auto: e.target.checked, round_off: e.target.checked ? "" : String(totals.ro) })} /> Round off</label>
                 {h.ro_auto !== false ? <span className="tabular-nums" data-testid="po-round-off">{inr(totals.ro)}</span>
-                  : <MoneyInput aria-label="Round off" className={`w-28 py-1 ${roBad ? "border-red-400" : ""}`} value={h.round_off ?? ""} onChange={v => setH({ ...h, round_off: v })} />}
+                  : <MoneyInput aria-label="Round off" min="-9999999" className={`w-28 py-1 ${roBad ? "border-red-400" : ""}`} value={h.round_off ?? ""} onChange={v => setH({ ...h, round_off: v })} />}
               </div>
-              {roBad && <div className="text-[11px] text-red-600">At most ₹10 either way.</div>}
+              {roBad && <div className="text-[11px] text-red-600">Total cannot be less than zero.</div>}
               <div className="flex justify-between border-t border-slate-200 pt-1 font-semibold"><span>Total</span><span className="tabular-nums" data-testid="po-total">{inr(totals.total)}</span></div>
             </div>
           </div>
@@ -367,10 +367,10 @@ export function BillForm({ open, onClose, initial, billType = "contractor", work
   const tax = r2(items.reduce((s, i) => s + lineGst(n(i.qty) * n(i.rate), n(i.gst_percent), gstType), 0));
   const retention = wo ? Math.round((sub + tax) * n(wo.retention_percent)) / 100 : 0;
   const pre = Math.round((sub + tax - retention - n(h.other_deductions)) * 100) / 100;
-  // round off after tax: to the whole rupee by default, or what the supplier / bank actually rounded to (at most ₹10)
+  // round off after tax: to the whole rupee by default, or any amount typed (what the supplier / bank used)
   const ro = h.ro_auto !== false ? Math.round(Math.round(pre) * 100 - pre * 100) / 100 : n(h.round_off);
-  const roBad = h.ro_auto === false && Math.abs(n(h.round_off)) > 10;
   const net = pre + ro;
+  const roBad = h.ro_auto === false && net < 0;
   const prevBilled = (billedSoFar.data ?? []).filter(b => b.id !== initial?.id && !b.is_void).reduce((s, b) => s + n(b.subtotal) + n(b.tax_amount), 0);
   const save = useAction(() => rpc("save_bill_gst", {
     p_id: initial?.id ?? null,
@@ -432,9 +432,9 @@ export function BillForm({ open, onClose, initial, billType = "contractor", work
               <div className="flex items-center justify-between gap-2">
                 <label className="flex items-center gap-1 text-ink-500"><input type="checkbox" checked={h.ro_auto !== false} onChange={e => setH({ ...h, ro_auto: e.target.checked, round_off: e.target.checked ? "" : String(ro) })} /> Round off</label>
                 {h.ro_auto !== false ? <span className="tabular-nums">{inr(ro)}</span>
-                  : <MoneyInput aria-label="Round off" className={`w-32 py-1 ${roBad ? "border-red-400" : ""}`} value={h.round_off ?? ""} onChange={v => setH({ ...h, round_off: v })} />}
+                  : <MoneyInput aria-label="Round off" min="-9999999" className={`w-32 py-1 ${roBad ? "border-red-400" : ""}`} value={h.round_off ?? ""} onChange={v => setH({ ...h, round_off: v })} />}
               </div>
-              <div className="text-[11px] text-ink-400">{h.ro_auto !== false ? "Rounded to the whole rupee. Untick to enter what the supplier / bank used (e.g. −0.77)." : roBad ? "At most ₹10 either way." : "Changes only the payable — taxable value and GST stay as billed."}</div>
+              <div className="text-[11px] text-ink-400">{h.ro_auto !== false ? "Rounded to the whole rupee. Untick to enter what the supplier / bank used (e.g. −0.77)." : roBad ? "Total cannot be less than zero." : "Changes only the payable — taxable value and GST stay as billed."}</div>
               <div className={`flex justify-between border-t border-slate-200 pt-1 font-semibold ${net < 0 ? "text-red-600" : ""}`}><span>Net payable</span><span className="tabular-nums">{inr(net)}</span></div>
             </div>
           </div>
