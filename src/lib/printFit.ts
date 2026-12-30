@@ -1,13 +1,14 @@
 /**
- * Fit wide screens and reports on A4 when printing (Ctrl+P or the Print button).
- * Before printing, the widest table's narrowest possible width is measured. If it doesn't fit A4 portrait,
- * the page turns to landscape; if it still doesn't fit, the page is scaled down so the last column
- * (e.g. Closing balance) and its total always print. Screens marked data-print="landscape" always print landscape.
+ * Fit screens and reports on the paper in BOTH orientations (Ctrl+P or the Print button).
+ * The page size / orientation is NOT locked, so the print dialog's Layout (Portrait / Landscape) stays free.
+ * Before printing, the widest table's narrowest width is measured at the portrait and at the landscape width,
+ * and a zoom is set for each orientation (CSS orientation media queries), so whichever the user picks, the
+ * last column (e.g. Closing balance) and its total always print. Wide reports read best in Landscape.
  */
 import { pageFooterCss } from "./format";
 
 const PORTRAIT_PX = 718;   // A4 portrait minus 10 mm margins, at 96 dpi
-const LANDSCAPE_PX = 1062; // A4 landscape minus 8 mm margins
+const LANDSCAPE_PX = 1046; // A4 landscape minus 10 mm margins
 
 export function installPrintFit() {
   let style: HTMLStyleElement | null = null;
@@ -30,20 +31,23 @@ export function installPrintFit() {
       area.querySelectorAll<HTMLElement>("table").forEach(t => { if (t.offsetParent) r = Math.max(r, t.getBoundingClientRect().right - left); });
       return r;
     };
-    const forced = !!area.querySelector('[data-print="landscape"]');
-    const needP = forced ? Infinity : reach(PORTRAIT_PX);
-    const landscape = needP > PORTRAIT_PX + 2;
-    const needL = landscape ? reach(LANDSCAPE_PX) : needP;
+    const needP = reach(PORTRAIT_PX);
+    const needL = reach(LANDSCAPE_PX);
     html.classList.remove("pf-measure"); html.style.removeProperty("--pf-w"); probe.remove();
-    const need = landscape ? needL : needP;
-    const avail = landscape ? LANDSCAPE_PX : PORTRAIT_PX;
-    const zoom = need > avail ? Math.max(0.45, avail / need) : 1;
+    const fit = (need: number, avail: number) => need > avail + 2 ? Math.max(0.3, avail / need) : 1;
+    const zP = fit(needP, PORTRAIT_PX), zL = fit(needL, LANDSCAPE_PX);
+    // suggested orientation (only a hint for the user / tests): landscape when the page doesn't fit portrait
+    const landscape = needP > PORTRAIT_PX + 2;
+    const zoom = landscape ? zL : zP;
     style = document.createElement("style");
     style.id = "print-fit";
-    style.textContent = `@page{size:A4 ${landscape ? "landscape" : "portrait"};margin:${landscape ? 8 : 10}mm}
-      @media print{main.print-area{zoom:${zoom.toFixed(3)}}}
+    style.textContent = `@page{margin:10mm}
+      @media print and (orientation: portrait){main.print-area{zoom:${zP.toFixed(3)}}}
+      @media print and (orientation: landscape){main.print-area{zoom:${zL.toFixed(3)}}}
       ${pageFooterCss([document.documentElement.dataset.company, area.querySelector<HTMLElement>("[data-print-title]")?.dataset.printTitle || area.querySelector("h1")?.textContent?.trim()].filter(Boolean).join(" · "))}`;
     document.head.appendChild(style);
+    document.documentElement.dataset.printZoomPortrait = zP.toFixed(3);
+    document.documentElement.dataset.printZoomLandscape = zL.toFixed(3);
     document.documentElement.dataset.printZoom = zoom.toFixed(3);
     document.documentElement.dataset.printOrientation = landscape ? "landscape" : "portrait";
   };

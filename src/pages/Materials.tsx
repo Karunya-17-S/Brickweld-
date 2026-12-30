@@ -255,7 +255,7 @@ function printPO(po: Row, items: Row[], supplier: Row | undefined, project: Row 
   const sp = gstSplit(po.tax_amount, po.gst_type ?? "intra");
   const name = company.company_name || "Brickweld Private Limited";
   w.document.write(`<!doctype html><html><head><title>${esc(po.po_no)}</title><style>
-    @page{size:A4;margin:12mm}${pageFooterCss(`${company.company_name || "Brickweld Private Limited"} · Purchase order ${po.po_no ?? ""}`)}
+    @page{margin:12mm}thead{display:table-header-group}tfoot{display:table-row-group}${pageFooterCss(`${company.company_name || "Brickweld Private Limited"} · Purchase order ${po.po_no ?? ""}`)}
     body{font-family:Inter,Arial,sans-serif;color:#1e2235;margin:0;font-size:12.5px}h1{font-size:20px;margin:0}table{width:100%;border-collapse:collapse;margin-top:16px}
     th,td{border-bottom:1px solid #e2e8f0;padding:7px 8px;text-align:left;vertical-align:top}th{background:#f8fafc;font-size:11px;text-transform:uppercase;color:#64748b}.r{text-align:right}
     .top{display:flex;justify-content:space-between;gap:16px;align-items:center}.co{display:flex;gap:16px;align-items:center}.co .logo{width:30%;flex:0 0 30%;height:115px;display:flex;align-items:center;justify-content:center}.co .logo img{max-width:100%;max-height:115px;object-fit:contain}

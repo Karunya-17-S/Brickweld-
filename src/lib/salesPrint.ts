@@ -40,9 +40,11 @@ const CSS = `
   .items td,.items th{padding-left:5px;padding-right:5px}.items td{white-space:nowrap}
   .items td{font-size:11.5px;line-height:1.3}
   /* margins and width in whole pixels so every line lands on a pixel: at 100% zoom all lines are the same crisp stroke */
-  @page{size:A4;margin:38px}
+  @page{margin:38px}   /* size / orientation not locked: Portrait or Landscape from the print dialog */
+  thead{display:table-header-group}tfoot{display:table-row-group}
   .items tr,.foot,.foot tr,.foot td,.sign{page-break-inside:avoid;break-inside:avoid}
-  @media print{.page{width:717px;max-width:none;margin:0}}
+  @media print{.page{width:717px;max-width:none;margin:0 auto}}
+  @media print and (orientation: landscape){.page{width:1046px}}
   @media screen and (max-width:620px){body{padding:8px}.hdr td{padding:8px}.logo .box{height:70px}.logo img{max-height:70px}.hdr td.title{font-size:15px !important;white-space:normal !important;width:auto !important;overflow-wrap:anywhere}.hdr td.title .small{white-space:normal !important}.co b{font-size:14px}}
   .foot>tbody>tr>td{padding:0}
   .left{width:55%;border-right:1px solid #000;padding:8px 12px !important;line-height:1.5}

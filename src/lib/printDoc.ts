@@ -10,7 +10,8 @@ import type { Row } from "./data";
 export const esc = (s: unknown) => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
 
 const CSS = `
-  @page{size:A4 var(--orient);margin:11mm}
+  @page{margin:11mm}   /* size / orientation not locked: Portrait or Landscape from the print dialog */
+  thead{display:table-header-group}tfoot{display:table-row-group}   /* headings repeat on each page; totals print once, at the end */
   *{box-sizing:border-box}body{font-family:Inter,Arial,sans-serif;color:#1e2235;margin:0;font-size:12px}
   h1{font-size:19px;margin:0}table{width:100%;border-collapse:collapse;margin-top:12px}
   th,td{border-bottom:1px solid #e2e8f0;padding:6px 7px;text-align:left;vertical-align:top}
@@ -27,11 +28,17 @@ const CSS = `
   tr{page-break-inside:avoid}thead{display:table-header-group}
   .foot{margin-top:14px;font-size:10.5px;color:#64748b}`;
 
+/** In the print window: measure how wide the content needs to be at the portrait (710px) and landscape (1039px)
+ *  widths and set a zoom for each orientation, so the list fits whichever Layout the user picks in the dialog. */
+const FIT_JS = `function fit(){var b=document.body,need=function(w){b.style.width=w+'px';var r=b.scrollWidth;document.querySelectorAll('table').forEach(function(t){r=Math.max(r,t.getBoundingClientRect().right-b.getBoundingClientRect().left)});return r};
+var p=need(710),l=need(1039);b.style.width='';var z=function(n,a){return n>a+2?Math.max(.3,a/n):1};
+var s=document.createElement('style');s.textContent='@media print and (orientation: portrait){body{zoom:'+z(p,710).toFixed(3)+'}}@media print and (orientation: landscape){body{zoom:'+z(l,1039).toFixed(3)+'}}';document.head.appendChild(s)}`;
+
 export function openPrint(title: string, body: string, landscape = false, footer = "") {
   const w = window.open("", "_blank");
   if (!w) { alert("Allow pop-ups for this site to print."); return null; }
   w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>${CSS.replace("var(--orient)", landscape ? "landscape" : "portrait")}${pageFooterCss(footer || title)}</style></head>
-    <body>${body}<script>window.onload=()=>{setTimeout(()=>window.print(),150)}</script></body></html>`);
+    <body>${body}<script>${FIT_JS}window.onload=()=>{fit();setTimeout(()=>window.print(),150)}</script></body></html>`);
   w.document.close();
   return w;
 }

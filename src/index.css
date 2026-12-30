@@ -46,5 +46,8 @@
   .print-area td button { border-color: transparent !important; background: transparent !important; box-shadow: none !important; color: inherit !important; }
   .print-area .chip { background: none !important; border: 0 !important; box-shadow: none !important; outline: 0 !important; padding: 0 !important; color: inherit !important; font-weight: 400 !important; }
   .print-area .cell-note { display: none !important; }
+  /* column headings repeat on every page; totals / closing lines print once, at the end */
+  .print-area thead { display: table-header-group; }
+  .print-area tfoot { display: table-row-group; }
   .print-area [data-money-input] > span { display: none !important; }
 }

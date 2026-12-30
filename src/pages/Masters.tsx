@@ -7,6 +7,7 @@ import { can } from "@/lib/perms";
 import { inr, n } from "@/lib/format";
 import { PageHeader, Tabs, Badge, ReasonDialog } from "@/components/ui";
 import { DataTable, type Col } from "@/components/DataTable";
+import { natural } from "@/lib/sort";
 import { useParties, useEmployees, useTeams, useMaterials, useJobTypes, useCategories, useProjects } from "@/components/pickers";
 import { useForms } from "@/components/FormHost";
 import { PartyDrawer } from "./Accounts";
@@ -69,7 +70,7 @@ function Workers() {
   const b = (id: string) => (bal.data ?? []).find(x => x.employee_id === id);
   const team = (id: string) => (teams.data ?? []).find(t => t.id === id)?.name ?? "";
   return <>
-    <DataTable rows={(emps.data ?? []).filter(e => showInactive || e.active)} loading={emps.isLoading} exportName="workers" onRowClick={e => openForm("employee", { initial: e })}
+    <DataTable rows={(emps.data ?? []).filter(e => showInactive || e.active).sort((a, b) => natural.compare(a.code ?? "", b.code ?? "") || natural.compare(a.name ?? "", b.name ?? ""))} loading={emps.isLoading} exportName="workers" onRowClick={e => openForm("employee", { initial: e })}
       toolbar={<label className="flex items-center gap-1.5 text-sm text-ink-600"><input type="checkbox" checked={showInactive} onChange={e => setShowInactive(e.target.checked)} /> Show inactive</label>}
       cols={[
         { key: "code", header: "Code" }, { key: "name", header: "Name", render: r => <span className="link font-medium">{r.name}</span> },
