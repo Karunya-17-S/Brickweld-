@@ -14,6 +14,7 @@ import { balanceBefore, countsInBalance, withRunning } from "@/lib/accountBal";
 import { useBrand } from "@/components/Layout";
 import { stateLabel, STATUS_LABEL, statementLines, partyStatementLines, r2 } from "@/lib/sales";
 import { statementHtml, openPrint as openStatement } from "@/lib/salesPrint";
+import { useGstLines, summariseGst, lineSplit } from "@/lib/gst";
 
 type Key = "sales_customer" | "sales_item" | "sales_register" | "payments_rcvd" | "cust_balances" | "ar_ageing" | "cust_statement" | "gst" | "pnl" | "daybook" | "account" | "payables" | "receivables" | "wages" | "purchases" | "contractor" | "party" | "expenses" | "attendance" | "materials" | "advances" | "salary";
 interface Def { key: Key; label: string; icon: ReactNode; fin: boolean; group: string }
@@ -42,7 +43,7 @@ const REPORTS: Def[] = [
   { key: "materials", label: "Materials received", icon: <Package className="h-4 w-4" />, fin: false, group: "Site" },
 ];
 
-const PRESETS: [string, () => [string, string]][] = [
+export const PRESETS: [string, () => [string, string]][] = [
   ["This month", () => [monthStart(), monthEnd()]],
   ["Last month", () => { const d = parseISO(monthStart()); d.setDate(0); const e = toISO(d); return [monthStart(e), e]; }],
   ["This quarter", () => { const d = new Date(); const q = Math.floor(d.getMonth() / 3) * 3; const s = toISO(new Date(d.getFullYear(), q, 1)); const e = toISO(new Date(d.getFullYear(), q + 3, 0)); return [s, e]; }],
@@ -496,31 +497,33 @@ function PartyStatement({ from, to, party, setCsv }: P) {
 
 function Purchases({ from, to, project, detail, setCsv }: P) {
   const list = useList("v_bill_balances", { eq: { bill_type: "supplier", project_id: project || undefined }, gte: { bill_date: from }, lte: { bill_date: to }, order: [{ col: "bill_date" }] });
+  // GST per bill from the same view as the GST summary and Materials → GST bills (ties to the paisa)
+  const gdocs = useList("v_gst_docs", { eq: { source: "supplier", project_id: project || undefined }, gte: { doc_date: from }, lte: { doc_date: to } });
   const ids = (list.data ?? []).map(b => b.id);
-  const types = useList("bills", { select: "id,gst_type", inList: { id: ids }, enabled: ids.length > 0 });
-  const items = useList("bill_items", { select: "id,bill_id,description,hsn,unit,qty,rate,gst_percent,amount,tax,sort_order", inList: { bill_id: ids }, order: [{ col: "sort_order" }], enabled: ids.length > 0 });
+  const types = useList("bills", { select: "id,gst_type", inList: { id: ids }, enabled: detail && ids.length > 0 });
+  const items = useList("bill_items", { select: "id,bill_id,description,hsn,unit,qty,rate,gst_percent,amount,tax,sort_order", inList: { bill_id: ids }, order: [{ col: "sort_order" }], enabled: detail && ids.length > 0 });
   const parties = useList("parties", { select: "id,gstin", eq: { type: "supplier" } });
-  if (list.isLoading || types.isLoading || items.isLoading) return <Loading />;
+  if (list.isLoading || gdocs.isLoading || (detail && (types.isLoading || items.isLoading))) return <Loading />;
   const t = (id: string) => (types.data ?? []).find(x => x.id === id)?.gst_type ?? "intra";
   const gstin = (pid: string) => (parties.data ?? []).find(x => x.id === pid)?.gstin ?? "";
   const live = (list.data ?? []).filter(b => !b.is_void);
   if (detail) {
-    const rows = live.flatMap(b => (items.data ?? []).filter(i => i.bill_id === b.id).map(i => ({ ...i, bill: b, ...gstSplit(n(i.tax), t(b.id)) } as Row)));
+    const rows = live.flatMap(b => (items.data ?? []).filter(i => i.bill_id === b.id).map(i => ({ ...i, bill: b, ...lineSplit(n(i.tax), t(b.id)) } as Row)));
     return <RTable rows={rows} setCsv={setCsv} empty="No supplier bills in this period"
       cols={[{ h: "Date", v: r => fmtDate(r.bill.bill_date) }, { h: "Bill", v: r => r.bill.bill_no }, { h: "Supplier bill no.", v: r => r.bill.vendor_ref }, { h: "Supplier", v: r => r.bill.party_name },
-        { h: "GSTIN", v: r => gstin(r.bill.party_id) }, { h: "Item", v: r => r.description, bold: true }, { h: "HSN", v: r => r.hsn }, { h: "Qty", v: r => `${qty(r.qty)} ${r.unit ?? ""}` },
+        { h: "GSTIN", v: r => gstin(r.bill.party_id) }, { h: "Item", v: r => r.description, bold: true }, { h: "HSN", v: r => r.hsn || (n(r.gst_percent) > 0 ? "not entered" : ""), cls: r => !r.hsn && n(r.gst_percent) > 0 ? "text-amber-600" : undefined }, { h: "Qty", v: r => `${qty(r.qty)} ${r.unit ?? ""}` },
         { h: "Rate", v: r => n(r.rate), money: true }, { h: "Taxable", v: r => n(r.amount), money: true, total: true }, { h: "GST %", v: r => `${n(r.gst_percent)}%` },
         { h: "CGST", v: r => r.cgst, money: true, total: true }, { h: "SGST", v: r => r.sgst, money: true, total: true }, { h: "IGST", v: r => r.igst, money: true, total: true },
-        { h: "Line total", v: r => n(r.amount) + n(r.tax), money: true, total: true, bold: true }]} />;
+        { h: "Total GST", v: r => n(r.tax), money: true, total: true },
+        { h: "Line value (incl. GST)", v: r => n(r.amount) + n(r.tax), money: true, total: true, bold: true }]} />;
   }
+  const g = (id: string) => (gdocs.data ?? []).find(x => x.id === id) ?? {};
   const rows = live.map(b => {
-    const its = (items.data ?? []).filter(i => i.bill_id === b.id);
-    const withGst = its.filter(i => n(i.gst_percent) > 0), noGst = its.filter(i => n(i.gst_percent) === 0);
-    const rates = [...new Set(withGst.map(i => n(i.gst_percent)))].sort((a, c) => a - c);
-    const half = (g: number) => (g / 2).toString().replace(/\.0$/, "");
-    const rateText = rates.length === 0 ? "No GST" : rates.map(g => t(b.id) === "inter" ? `IGST ${g}%` : `${half(g)}% + ${half(g)}%`).join(", ");
-    return { ...b, ...gstSplit(n(b.tax_amount), t(b.id)), gstin: gstin(b.party_id), rateText,
-      taxable_gst: withGst.reduce((x, i) => x + n(i.amount), 0), non_gst: noGst.reduce((x, i) => x + n(i.amount), 0) } as Row;
+    const d = g(b.id) as Row;
+    const rates = ((d.rates ?? []) as unknown[]).map(x => n(x)).filter(x => x > 0);
+    const half = (v: number) => (v / 2).toString().replace(/\.0$/, "");
+    const rateText = rates.length === 0 ? "No GST" : rates.map(v => b.gst_type === "inter" ? `IGST ${v}%` : `${half(v)}% + ${half(v)}%`).join(", ");
+    return { ...b, cgst: n(d.cgst), sgst: n(d.sgst), igst: n(d.igst), gst: n(d.gst), gstin: d.gstin ?? gstin(b.party_id), rateText, taxable_gst: n(d.taxable), non_gst: n(d.non_gst) } as Row;
   });
   const noRef = rows.filter(r => !r.vendor_ref).length;
   const noGstin = [...new Set(rows.filter(r => !r.gstin).map(r => r.party_name))];
@@ -537,52 +540,19 @@ function Purchases({ from, to, project, detail, setCsv }: P) {
           { h: "GSTIN", v: r => r.gstin || "not entered", cls: r => r.gstin ? undefined : "text-amber-600" }, { h: "Project", v: r => r.project_code }, { h: "GST rate", v: r => r.rateText },
           { h: "Taxable @GST", v: r => r.taxable_gst, money: true, total: true }, { h: "Non-GST", v: r => r.non_gst, money: true, total: true },
           { h: "CGST", v: r => r.cgst, money: true, total: true }, { h: "SGST", v: r => r.sgst, money: true, total: true }, { h: "IGST", v: r => r.igst, money: true, total: true },
+          { h: "Total GST", v: r => r.gst, money: true, total: true, bold: true },
           { h: "Round off", v: r => n(r.round_off), money: true, total: true },
-          { h: "Total", v: r => r.total, money: true, total: true, bold: true }, { h: "Paid", v: r => r.paid, money: true, total: true }, { h: "Balance", v: r => r.balance, money: true, total: true }]} />
+          { h: "Bill value (incl. GST)", ph: "Bill value", v: r => r.total, money: true, total: true, bold: true }, { h: "Paid", v: r => r.paid, money: true, total: true }, { h: "Balance", v: r => r.balance, money: true, total: true }]} />
       <div className="px-6 py-3 text-xs text-ink-500">"Round off" changes only the amount payable — taxable value and GST (input credit) are as the supplier billed. "GST rate" shows CGST + SGST for within-state bills and IGST for other-state bills. "Non-GST" is the part of a bill with 0% GST (e.g. transport), so GST is worked on "Taxable @GST" only. Choose "Item lines (HSN)" for each item with its HSN.</div>
     </div>
   );
 }
 
 function GstSummary({ from, to, project, setCsv }: P) {
-  const bills = useList("v_bill_balances", { select: "id,bill_type,bill_date,project_id,is_void", eq: { project_id: project || undefined }, gte: { bill_date: from }, lte: { bill_date: to } });
-  const bids = (bills.data ?? []).filter(b => !b.is_void).map(b => b.id);
-  const btypes = useList("bills", { select: "id,gst_type", inList: { id: bids }, enabled: bids.length > 0 });
-  const bitems = useList("bill_items", { select: "id,bill_id,gst_percent,amount,tax", inList: { bill_id: bids }, enabled: bids.length > 0 });
-  const exps = useList("v_transactions", { select: "id,txn_date,project_id,is_void", eq: { category: "expense", project_id: project || undefined }, gte: { txn_date: from }, lte: { txn_date: to } });
-  const eids = (exps.data ?? []).filter(e => !e.is_void).map(e => e.id);
-  const eitems = useList("expense_items", { select: "id,transaction_id,gst_percent,amount,tax", inList: { transaction_id: eids }, enabled: eids.length > 0 });
-  const ebills = useList("expense_bills", { select: "transaction_id,gst_type", inList: { transaction_id: eids }, order: [{ col: "transaction_id" }], enabled: eids.length > 0 });
-  const invs = useInvoices(from, to, project, "");
-  const iids = (invs.data ?? []).map(d => d.id);
-  const iitems = useList("sales_doc_items", { select: "id,doc_id,qty,rate,discount_percent,gst_percent,amount,tax", inList: { doc_id: iids }, enabled: iids.length > 0 });
-  const loading = [bills, btypes, bitems, exps, eitems, ebills, invs, iitems].some(q => q.isLoading && q.fetchStatus !== "idle");
-  const { rows, bySource, net } = useMemo(() => {
-    const m = new Map<string, Row>(); const src = new Map<string, Row>();
-    const net = { out: { cgst: 0, sgst: 0, igst: 0 }, in: { cgst: 0, sgst: 0, igst: 0 } };
-    const add = (side: "out" | "in", date: string, source: string, rate: number, taxable: number, tax: number, type: string) => {
-      const month = date.slice(0, 7); const k = `${side}|${month}|${rate}`;
-      const sp = gstSplit(tax, type);
-      const r = m.get(k) ?? { side, month, rate, taxable: 0, cgst: 0, sgst: 0, igst: 0, gst: 0 };
-      r.taxable += taxable; r.cgst += sp.cgst; r.sgst += sp.sgst; r.igst += sp.igst; r.gst += tax; m.set(k, r);
-      const s2 = src.get(source) ?? { side, source, taxable: 0, cgst: 0, sgst: 0, igst: 0, gst: 0 };
-      s2.taxable += taxable; s2.cgst += sp.cgst; s2.sgst += sp.sgst; s2.igst += sp.igst; s2.gst += tax; src.set(source, s2);
-      net[side].cgst += sp.cgst; net[side].sgst += sp.sgst; net[side].igst += sp.igst;
-    };
-    for (const i of iitems.data ?? []) {
-      const d = (invs.data ?? []).find(x => x.id === i.doc_id); if (!d || n(i.gst_percent) === 0) continue;
-      add("out", d.doc_date, "Sales invoices", n(i.gst_percent), n(i.amount), n(i.tax), d.gst_type);
-    }
-    for (const i of bitems.data ?? []) {
-      const b = (bills.data ?? []).find(x => x.id === i.bill_id); if (!b || n(i.gst_percent) === 0) continue;
-      add("in", b.bill_date, b.bill_type === "supplier" ? "Supplier bills" : "Contractor bills", n(i.gst_percent), n(i.amount), n(i.tax), (btypes.data ?? []).find(x => x.id === b.id)?.gst_type ?? "intra");
-    }
-    for (const i of eitems.data ?? []) {
-      const e = (exps.data ?? []).find(x => x.id === i.transaction_id); if (!e || n(i.gst_percent) === 0) continue;
-      add("in", e.txn_date, "Expenses (shop bills)", n(i.gst_percent), n(i.amount), n(i.tax), (ebills.data ?? []).find(x => x.transaction_id === e.id)?.gst_type ?? "intra");
-    }
-    return { rows: [...m.values()].sort((a, b) => (a.side === b.side ? 0 : a.side === "out" ? -1 : 1) || a.month.localeCompare(b.month) || a.rate - b.rate), bySource: [...src.values()], net };
-  }, [bills.data, btypes.data, bitems.data, exps.data, eitems.data, ebills.data, invs.data, iitems.data]);
+  // one source for every GST figure (v_gst_lines): the GST bills tab and the bill lists add up the same lines
+  const q = useGstLines(from, to, project);
+  const loading = q.isLoading;
+  const { rows, bySource, net } = useMemo(() => summariseGst(q.data ?? []), [q.data]);
   if (loading) return <Loading />;
   const monthName = (m: string) => parseISO(m + "-01").toLocaleDateString("en-IN", { month: "long", year: "numeric" });
   const pay = { cgst: r2(net.out.cgst - net.in.cgst), sgst: r2(net.out.sgst - net.in.sgst), igst: r2(net.out.igst - net.in.igst) };

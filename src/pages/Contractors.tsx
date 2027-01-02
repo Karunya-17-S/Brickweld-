@@ -121,7 +121,7 @@ function WODrawer({ wo, onClose, names, agg }: { wo: Row | null; onClose: () => 
 function CBills({ project, contractor }: { project: string; contractor: string }) {
   const [status, setStatus] = useState("open");
   const [open, setOpen] = useState<Row | null>(null);
-  const list = useList("v_bill_balances", { eq: { bill_type: "contractor", project_id: project || undefined, party_id: contractor || undefined }, order: [{ col: "bill_date", asc: false }] });
+  const list = useList("v_bills_gst", { eq: { bill_type: "contractor", project_id: project || undefined, party_id: contractor || undefined }, order: [{ col: "bill_date", asc: false }] });
   const rows = (list.data ?? []).filter(b => status === "all" || (status === "open" ? ["unpaid", "partial", "overdue"].includes(b.status) : b.status === status));
   return (
     <div>

@@ -114,12 +114,14 @@ with sync_playwright() as p:
 
     print("\nReports fit A4")
     for key, name in [("wages", "Wage register"), ("purchases", "Purchase register"), ("sales_register", "Sales register"), ("pnl", "P&L")]:
-        acc.goto(BASE + f"/reports?r={key}"); acc.wait_for_load_state("networkidle"); acc.wait_for_timeout(900)
+        acc.goto(BASE + f"/reports?r={key}"); acc.wait_for_load_state("networkidle")
+        acc.locator("label", has_text="Period").locator("select").first.select_option("All time"); acc.wait_for_timeout(1200)   # not only today's month
         o, z, css = fit(acc)
         # after the fit, the widest table times the zoom must be within A4 landscape
         acc.add_style_tag(content=f"main.print-area{{zoom:{z}}}")
         check(f"{name}: landscape, zoomed {z} to fit", o == "landscape" and 0.45 <= z <= 1, f"{o} {z}")
-    acc.goto(BASE + "/attendance?view=month"); acc.wait_for_load_state("networkidle"); acc.wait_for_timeout(900)
+    acc.goto(BASE + "/attendance?view=month"); acc.wait_for_load_state("networkidle")
+    acc.locator("input[type=month]").first.fill(sql("SELECT to_char(max(work_date),'YYYY-MM') FROM attendance")); acc.wait_for_timeout(1200)
     o, z, css = fit(acc)
     check("Monthly register (31 days): landscape and scaled to fit", o == "landscape" and z < 1, f"{o} {z}")
     check("Footer names the register and month", "Monthly register" in css, css[-160:])

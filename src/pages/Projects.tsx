@@ -11,6 +11,7 @@ import { DataTable, type Col } from "@/components/DataTable";
 import { useForms } from "@/components/FormHost";
 import { useProjects, useParties } from "@/components/pickers";
 import { Progress } from "./Dashboard";
+import { GstChip, gstLabel, hasGst, noGstSummary } from "@/components/gstChip";
 
 export function ProjectsPage() {
   const { role } = useAuth();
@@ -215,7 +216,7 @@ function LabourTab({ projectId, fin }: { projectId: string; fin: boolean }) {
 function MaterialsTab({ projectId, fin }: { projectId: string; fin: boolean }) {
   const grn = useList("goods_receipts", { eq: { project_id: projectId }, order: [{ col: "grn_date", asc: false }] });
   const items = useList("grn_items", { select: "grn_id,material_name,unit,qty" });
-  const bills = useList("v_bill_balances", { eq: { project_id: projectId, bill_type: "supplier" }, order: [{ col: "bill_date", asc: false }], enabled: fin });
+  const bills = useList("v_bills_gst", { eq: { project_id: projectId, bill_type: "supplier" }, order: [{ col: "bill_date", asc: false }], enabled: fin });
   const summary = useMemo(() => {
     const ids = new Set((grn.data ?? []).map(g => g.id)); const m = new Map<string, Row>();
     for (const i of items.data ?? []) if (ids.has(i.grn_id)) { const k = i.material_name + "|" + i.unit; const r = m.get(k) ?? { material: i.material_name, unit: i.unit, qty: 0 }; r.qty += n(i.qty); m.set(k, r); }
@@ -232,7 +233,7 @@ function MaterialsTab({ projectId, fin }: { projectId: string; fin: boolean }) {
 function ContractorsTab({ projectId }: { projectId: string }) {
   const { openForm } = useForms();
   const wos = useList("work_orders", { eq: { project_id: projectId }, order: [{ col: "wo_date", asc: false }] });
-  const bills = useList("v_bill_balances", { eq: { project_id: projectId, bill_type: "contractor" }, order: [{ col: "bill_date", asc: false }] });
+  const bills = useList("v_bills_gst", { eq: { project_id: projectId, bill_type: "contractor" }, order: [{ col: "bill_date", asc: false }] });
   const parties = useParties("contractor");
   const name = (id: string) => (parties.data ?? []).find(p => p.id === id)?.name ?? "";
   const rows = (wos.data ?? []).map(w => {
@@ -255,20 +256,39 @@ function ContractorsTab({ projectId }: { projectId: string }) {
 }
 
 export function BillsTable({ rows, loading, onOpen, title }: { rows: Row[] | undefined; loading?: boolean; onOpen?: (r: Row) => void; title?: string }) {
+  // GST columns appear when the rows come from v_bills_gst (finance users)
+  const gstCols = (rows ?? []).some(r => r.gst != null);
+  const anyIgst = (rows ?? []).some(r => n(r.igst) > 0);
+  const contractor = (rows ?? []).length > 0 && (rows ?? []).every(r => r.bill_type === "contractor");
+  const g = (r: Row, k: string) => r.is_void ? null : n(r[k]);
   return (
-    <DataTable rows={rows} loading={loading} onRowClick={onOpen} exportName={title ? title.toLowerCase().replace(/ /g, "_") : "bills"} printTitle={title ?? "Bills"} rowClass={r => r.is_void ? "opacity-50" : undefined}
-      cols={[
-        { key: "bill_date", header: "Date", render: r => fmtDate(r.bill_date) },
-        { key: "bill_no", header: "Bill", render: r => <div><div className={cx("font-medium", onOpen && "link")}>{r.bill_no}</div>{r.vendor_ref && <div className="text-xs text-ink-500">Ref {r.vendor_ref}</div>}</div> },
-        { key: "vendor_ref", header: "Supplier bill no.", render: r => r.vendor_ref ?? <span className="text-amber-600">not entered</span> },
-        { key: "party_name", header: "Party" }, { key: "project_code", header: "Project" },
-        { key: "source", header: "From", value: r => r.grn_no ?? r.wo_no ?? "Manual" },
-        { key: "total", header: "Amount", money: true, total: true, value: r => r.is_void ? 0 : n(r.total) },
-        { key: "paid", header: "Paid", money: true, total: true },
-        { key: "balance", header: "Balance due", money: true, total: true },
-        { key: "due_date", header: "Due", render: r => fmtDate(r.due_date) },
-        { key: "status", header: "Status", render: r => <StatusBadge status={r.status} /> },
-      ]} emptyTitle="No bills" />
+    <div>
+      <DataTable rows={rows} loading={loading} onRowClick={onOpen} exportName={title ? title.toLowerCase().replace(/[^a-z0-9]+/g, "_") : "bills"} printTitle={title ?? "Bills"} rowClass={r => r.is_void ? "opacity-50" : gstCols && !hasGst(r) ? "bg-slate-50/60" : undefined}
+        cols={[
+          { key: "bill_date", header: "Date", render: r => fmtDate(r.bill_date) },
+          { key: "bill_no", header: "Bill", render: r => <span className={cx("font-medium", onOpen && "link")}>{r.bill_no}</span> },
+          { key: "vendor_ref", header: contractor ? "Contractor bill no." : "Supplier bill no.", value: r => r.vendor_ref ?? "",
+            render: r => <span>{r.vendor_ref ?? <span className="text-amber-600">not entered</span>}{n(r.dup_vendor_ref) > 0 && !r.is_void && <span className="ml-1 whitespace-nowrap"><Badge tone="red">used twice</Badge></span>}</span> },
+          { key: "party_name", header: "Party" },
+          ...(gstCols ? [{ key: "gstin", header: "GSTIN", value: (r: Row) => r.gstin ?? "", render: (r: Row) => r.gstin ?? <span className="text-xs text-amber-600">missing</span> } as Col] : []),
+          { key: "project_code", header: "Project" },
+          { key: "source", header: "From", value: r => r.grn_no ?? r.wo_no ?? "Manual" },
+          ...(gstCols ? [
+            { key: "gst_rate", header: "GST", value: (r: Row) => r.is_void ? "Void" : gstLabel(r), render: (r: Row) => r.is_void ? <span className="text-xs">Void</span> : <GstChip r={r} /> },
+            { key: "taxable", header: "Taxable", money: true, total: true, value: (r: Row) => g(r, "taxable") },
+            { key: "cgst", header: "CGST", money: true, total: true, value: (r: Row) => g(r, "cgst") },
+            { key: "sgst", header: "SGST", money: true, total: true, value: (r: Row) => g(r, "sgst") },
+            ...(anyIgst ? [{ key: "igst", header: "IGST", money: true, total: true, value: (r: Row) => g(r, "igst") } as Col] : []),
+            { key: "gst", header: "Total GST", money: true, total: true, value: (r: Row) => g(r, "gst") },
+          ] as Col[] : []),
+          { key: "total", header: gstCols ? "Bill value (incl. GST)" : "Amount", money: true, total: true, value: r => r.is_void ? 0 : n(r.total) },
+          { key: "paid", header: "Paid", money: true, total: true },
+          { key: "balance", header: "Balance due", money: true, total: true },
+          { key: "due_date", header: "Due", render: r => fmtDate(r.due_date) },
+          { key: "status", header: "Status", render: r => <StatusBadge status={r.status} /> },
+        ]} emptyTitle="No bills" />
+      {gstCols && (rows ?? []).length > 0 && <div className="border-t border-slate-100 px-4 py-2 text-xs text-ink-500" data-testid="no-gst-summary">{noGstSummary(rows ?? [], "bills", contractor ? "contractors" : "suppliers")}</div>}
+    </div>
   );
 }
 

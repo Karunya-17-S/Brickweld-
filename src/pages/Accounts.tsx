@@ -341,7 +341,7 @@ export function PartyTable({ rows, loading, onOpen, title }: { rows: Row[]; load
 export function PartyDrawer({ partyId, onClose }: { partyId: string | null; onClose: () => void }) {
   const { openForm } = useForms();
   const p = useList("v_party_balances", { eq: { id: partyId }, enabled: !!partyId }).data?.[0];
-  const bills = useList("v_bill_balances", { eq: { party_id: partyId }, order: [{ col: "bill_date", asc: false }], enabled: !!partyId });
+  const bills = useList("v_bills_gst", { eq: { party_id: partyId }, order: [{ col: "bill_date", asc: false }], enabled: !!partyId });
   const pays = useList("v_transactions", { eq: { party_id: partyId }, order: [{ col: "txn_date", asc: false }], enabled: !!partyId });
   const [txn, setTxn] = useState<Row | null>(null);
   if (!partyId || !p) return null;
@@ -414,7 +414,7 @@ function BillsTab() {
   const [sp, setSp] = useSearchParams();
   const [status, setStatus] = useState("open");
   const [type, setType] = useState("");
-  const list = useList("v_bill_balances", { eq: type ? { bill_type: type } : {}, order: [{ col: "bill_date", asc: false }] });
+  const list = useList("v_bills_gst", { eq: type ? { bill_type: type } : {}, order: [{ col: "bill_date", asc: false }] });
   const rows = (list.data ?? []).filter(b => status === "all" || (status === "open" ? ["unpaid", "partial", "overdue"].includes(b.status) : b.status === status));
   const open = (list.data ?? []).find(b => b.id === sp.get("id")) ?? null;
   const { openForm } = useForms();

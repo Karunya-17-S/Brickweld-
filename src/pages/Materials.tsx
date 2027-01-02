@@ -14,9 +14,10 @@ import { signBlock } from "@/lib/salesPrint";
 import { printGrn } from "@/lib/printDoc";
 import { useCompany } from "@/components/forms/sales";
 import { BillsTable } from "./Projects";
+import { GstBills } from "./GstBills";
 import { GST_TYPE_LABEL, gstSplit, type GstType } from "@/components/gst";
 
-type Tab = "indents" | "po" | "grn" | "bills" | "payments" | "balances" | "stock";
+type Tab = "indents" | "po" | "grn" | "bills" | "payments" | "balances" | "stock" | "gst";
 
 export function MaterialsPage() {
   const { role } = useAuth();
@@ -38,12 +39,12 @@ export function MaterialsPage() {
           { key: "indents", label: "Indents" }, { key: "po", label: "Purchase orders", hidden: !fin },
           { key: "grn", label: "Goods received" }, { key: "bills", label: "Supplier bills", hidden: !fin },
           { key: "payments", label: "Payments", hidden: !fin }, { key: "balances", label: "Supplier balances", hidden: !fin },
-          { key: "stock", label: "Received by site" },
+          { key: "stock", label: "Received by site" }, { key: "gst", label: "GST bills", hidden: !fin },
         ]} />
       </PageHeader>
       <Toolbar>
         {tab !== "balances" && <MiniField label="Project"><ProjectSelect className="w-64 py-1.5" value={project} onChange={setProject} placeholder="All projects" /></MiniField>}
-        {fin && ["po", "bills", "payments"].includes(tab) && <MiniField label="Supplier"><PartySelect type="supplier" className="w-60 py-1.5" value={supplier} onChange={setSupplier} placeholder="All suppliers" /></MiniField>}
+        {fin && ["po", "bills", "payments", "gst"].includes(tab) && <MiniField label="Supplier"><PartySelect type="supplier" className="w-60 py-1.5" value={supplier} onChange={setSupplier} placeholder="All suppliers" /></MiniField>}
         {fin && ["bills", "payments", "balances"].includes(tab) && <div className="ml-auto pb-0.5"><button className="btn-primary" onClick={() => openForm("payment", { partyType: "supplier", partyId: supplier || undefined })}>Pay supplier</button></div>}
       </Toolbar>
       {tab === "indents" && <Indents project={project} />}
@@ -53,6 +54,7 @@ export function MaterialsPage() {
       {tab === "balances" && fin && <SupplierBalances />}
       {tab === "grn" && <GRNs project={project} />}
       {tab === "stock" && <SiteMaterials project={project} />}
+      {tab === "gst" && fin && <GstBills project={project} supplier={supplier} />}
     </div>
   );
 }
@@ -391,7 +393,7 @@ function SiteMaterials({ project }: { project: string }) {
 function SupplierBills({ project, supplier }: { project: string; supplier: string }) {
   const [status, setStatus] = useState("open");
   const [open, setOpen] = useState<Row | null>(null);
-  const list = useList("v_bill_balances", { eq: { bill_type: "supplier", project_id: project || undefined, party_id: supplier || undefined }, order: [{ col: "bill_date", asc: false }] });
+  const list = useList("v_bills_gst", { eq: { bill_type: "supplier", project_id: project || undefined, party_id: supplier || undefined }, order: [{ col: "bill_date", asc: false }] });
   const rows = (list.data ?? []).filter(b => status === "all" || (status === "open" ? ["unpaid", "partial", "overdue"].includes(b.status) : b.status === status));
   const due = rows.filter(b => !b.is_void).reduce((t, b) => t + n(b.balance), 0);
   return (

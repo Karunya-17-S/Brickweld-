@@ -348,6 +348,7 @@ with sync_playwright() as p:
     r = acc.locator("tbody tr", has_text=wname2).first.locator("td").all_inner_texts()
     check("Two-site worker: half day counted as half day (not overtime), days by site shown", "SHED-DK" in r[3] and r[6] != "0" and "½" not in r[3], str(r))
     acc.goto(BASE + "/attendance?view=month"); acc.wait_for_load_state("networkidle")
+    acc.locator("input[type=month]").first.fill(sql(f"SELECT to_char(a2.work_date,'YYYY-MM') FROM attendance a2 JOIN employees e2 ON e2.id=a2.employee_id WHERE e2.name='{wname2}' AND a2.deleted_at IS NULL ORDER BY a2.created_at DESC LIMIT 1")); acc.wait_for_timeout(1000)   # month of the split day
     check("Monthly register shows the split as 1+½", acc.get_by_text("1+½", exact=True).count() > 0)
     acc.screenshot(path=f"{OUT}/flow_month.png", full_page=True)
     acc.goto(BASE + "/attendance?view=wages"); acc.wait_for_load_state("networkidle")

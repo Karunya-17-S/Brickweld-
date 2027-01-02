@@ -60,7 +60,7 @@ with sync_playwright() as p:
     print("\nCash book — one account reads like a bank statement")
     acc.goto(f"{BASE}/accounts?tab=transactions&account={petty}"); acc.wait_for_load_state("networkidle")
     acc.locator("input[type=date]").first.fill("2026-01-01"); acc.wait_for_timeout(300)
-    acc.locator("input[type=date]").nth(1).fill("2026-12-31"); acc.wait_for_timeout(1500)
+    acc.locator("input[type=date]").nth(1).fill("2030-12-31"); acc.wait_for_timeout(1500)
     lead = acc.get_by_test_id("lead-row").inner_text(); tail = acc.get_by_test_id("tail-row").inner_text()
     check("Opening balance line at the top", "Opening balance" in lead, lead)
     check("Closing balance line at the bottom", "Closing balance" in tail, tail)
@@ -86,7 +86,7 @@ with sync_playwright() as p:
     tin, tout = [money(x) for x in acc.locator("tfoot tr").first.locator("td").all_inner_texts()[-3:-1]]
     check("Opening + total in − total out = closing", abs(opening + tin - tout - close) < 0.005, f"{opening}+{tin}-{tout} vs {close}")
     html, pages = popup(acc, lambda: acc.get_by_role("button", name="Print / PDF").click(), "cashbook")
-    check("Print: period, account, opening and closing lines", "1 Jan 2026 to 31 Dec 2026" in html.replace("01 Jan", "1 Jan") or "Jan 2026 to" in html, "")
+    check("Print: period, account, opening and closing lines", "Jan 2026 to" in html, "")
     check("Print: Opening balance and boxed Closing balance rows", 'class="lead"' in html and 'class="tail"' in html and "Closing balance" in html)
     # whole-account view keeps newest first without a balance column
     acc.goto(f"{BASE}/accounts?tab=transactions"); acc.wait_for_load_state("networkidle"); acc.wait_for_timeout(800)

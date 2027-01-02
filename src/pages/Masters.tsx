@@ -121,7 +121,9 @@ function Parties({ type }: { type: "client" | "supplier" | "contractor" }) {
     <DataTable rows={list.data} loading={list.isLoading} exportName={type + "s"} onRowClick={r => fin && type !== "client" ? setView(r.id) : openForm("party", { initial: r, type })}
       cols={[
         { key: "name", header: "Name", render: r => <div><div className="link font-medium">{r.name}</div>{r.contact_person && <div className="text-xs text-ink-500">{r.contact_person}</div>}</div> },
-        { key: "phone", header: "Phone" }, { key: "email", header: "Email" }, { key: "gstin", header: "GSTIN" },
+        { key: "phone", header: "Phone" }, { key: "email", header: "Email" },
+        { key: "gstin", header: "GSTIN", value: r => r.gstin ?? "", render: r => r.gstin || (type === "client" ? "" :
+          <span className="inline-flex items-center gap-1.5"><Badge tone="amber">GSTIN missing</Badge><button className="link text-xs" onClick={e => { e.stopPropagation(); openForm("party", { initial: r, type }); }}>Add</button></span>) },
         ...(fin && type !== "client" ? [
           { key: "payables", header: "Payables", money: true, total: true, value: (r: Row) => n(b(r.id)?.payables) },
           { key: "credit", header: "Unused credits", money: true, total: true, value: (r: Row) => n(b(r.id)?.unused_credits) },

@@ -572,6 +572,33 @@ console.log("\n18. 22 Dec: office salary, days for pay, wage payment without sit
   check("Other-state bill: IGST 18% on 7,517.60 = 1,353.17", Number((await one("acc", "SELECT tax_amount FROM bills WHERE id=$1", [ib.id])).tax_amount) === 1353.17);
   await must("acc", "SELECT set_bill_gst_type($1,'intra')", [ib.id]);
   check("Switched to within state → 676.58 × 2 = 1,353.16, total follows", J(await one("acc", "SELECT tax_amount::float t, total::float tot FROM bills WHERE id=$1", [ib.id])) === J({ t: 1353.16, tot: 8870.76 }));
+  // --- 2 Jan 2027: GST bills — one source of truth; editing a bill's lines re-works GST; HSN and GRN links kept
+  const gb = await one("acc", "SELECT save_bill_gst(NULL,$1,$2) id", [{ bill_type: "supplier", party_id: sup.id, project_id: proj.id, bill_date: "2026-12-30", gst_type: "intra", vendor_ref: "1173" },
+    [{ description: "Priya Cement", unit: "bag", qty: 20, rate: 262.71, gst_percent: 18, hsn: "2523" }, { description: "Transport", unit: "trip", qty: 1, rate: 500, gst_percent: 0 }]]);
+  const gv = await one("acc", "SELECT taxable::float t, non_gst::float ng, cgst::float c, sgst::float s, gst::float g, total::float tot FROM v_gst_docs WHERE id=$1", [gb.id]);
+  check("Client's BILL-0024 pattern: taxable 5,254.20 + transport 500 at 0% → CGST 472.88 + SGST 472.88, total 6,700", J(gv) === J({ t: 5254.2, ng: 500, c: 472.88, s: 472.88, g: 945.76, tot: 6700 }), J(gv));
+  check("HSN typed on the bill line is kept", (await one("acc", "SELECT hsn FROM bill_items WHERE bill_id=$1 AND description='Priya Cement'", [gb.id])).hsn === "2523");
+  await must("acc", "SELECT save_bill_gst($1,$2,$3)", [gb.id, { bill_type: "supplier", party_id: sup.id, project_id: proj.id, bill_date: "2026-12-30", gst_type: "intra", vendor_ref: "1173", round_off: "" },
+    [{ description: "Priya Cement", unit: "bag", qty: 25, rate: 262.71, gst_percent: 18, hsn: "2523" }, { description: "Transport", unit: "trip", qty: 1, rate: 500, gst_percent: 0 }]]);
+  const gv2 = await one("acc", "SELECT taxable::float t, cgst::float c, sgst::float s, gst::float g FROM v_gst_docs WHERE id=$1", [gb.id]);
+  check("Edit qty 20 → 25: GST re-worked from the lines (6,567.75 → 591.10 + 591.10), no old figure left", J(gv2) === J({ t: 6567.75, c: 591.1, s: 591.1, g: 1182.2 }), J(gv2));
+  check("Bill header GST = its lines after the edit", Number((await one("acc", "SELECT tax_amount FROM bills WHERE id=$1", [gb.id])).tax_amount) === 1182.2);
+  const dupb = await one("acc", "SELECT save_bill_gst(NULL,$1,$2) id", [{ bill_type: "supplier", party_id: sup.id, project_id: proj.id, bill_date: "2026-12-31", gst_type: "intra", vendor_ref: "1173" },
+    [{ description: "Sand", qty: 1, rate: 100, gst_percent: 0 }]]);
+  check("Same supplier bill no. twice is flagged on both bills", J((await must("acc", "SELECT dup_vendor_ref::int d FROM v_bills_gst WHERE id IN ($1,$2)", [gb.id, dupb.id])).map(r => r.d)) === "[1,1]");
+  const sums = await one("acc", `SELECT (SELECT sum(tax) FROM v_gst_lines WHERE side='in')::float lines, (SELECT sum(gst) FROM v_gst_docs WHERE side='in')::float docs,
+    (SELECT sum(gst) FROM v_bills_gst WHERE NOT is_void)::float bills, (SELECT sum(gst) FROM v_gst_docs WHERE side='in' AND source IN ('supplier','contractor'))::float bdocs`);
+  check("Input GST: lines = documents (GST summary = GST bills tab)", sums.lines === sums.docs, J(sums));
+  check("Bill list GST = GST bills tab", sums.bills === sums.bdocs, J(sums));
+  const halves = await one("acc", "SELECT bool_and(cgst + sgst + igst = tax) ok FROM v_gst_lines");
+  check("Every line: CGST + SGST + IGST = its GST", halves.ok === true);
+  const grnBill = await one("acc", "SELECT b.id, i.grn_item_id, i.description, i.qty, i.rate, i.gst_percent FROM bills b JOIN bill_items i ON i.bill_id=b.id WHERE b.grn_id IS NOT NULL AND NOT b.is_void ORDER BY b.created_at LIMIT 1");
+  const gbh = await one("acc", "SELECT * FROM bills WHERE id=$1", [grnBill.id]);
+  await must("acc", "SELECT save_bill_gst($1,$2,$3)", [grnBill.id, { bill_type: "supplier", party_id: gbh.party_id, project_id: gbh.project_id, bill_date: gbh.bill_date, vendor_ref: gbh.vendor_ref },
+    [{ description: grnBill.description, qty: Number(grnBill.qty), rate: Number(grnBill.rate), gst_percent: Number(grnBill.gst_percent), grn_item_id: grnBill.grn_item_id }]]);
+  check("Editing a goods-receipt bill keeps the receipt link on its line", (await one("acc", "SELECT grn_item_id FROM bill_items WHERE bill_id=$1", [grnBill.id])).grn_item_id === grnBill.grn_item_id);
+  check("Supervisor sees no GST figures", (await one("sup", "SELECT count(*)::int n FROM v_gst_lines")).n === 0);
+  await must("acc", "SELECT void_record('bills',$1,'test cleanup')", [dupb.id]).catch(() => {});
   const po16 = await one("acc", "SELECT save_purchase_order_gst(NULL,$1,$2) id", [{ project_id: proj.id, supplier_id: sup.id, po_date: "2026-12-24", gst_type: "intra" },
     [{ material_name: "paint - 20 Ltr", unit: "nos", qty: 1, rate: 159, gst_percent: 18 }]]);
   check("PO 159 + CGST 14.31 + SGST 14.31 = 187.62 → rounds to 188 (round off +0.38)", J(await one("acc", "SELECT subtotal::float s, tax_amount::float t, round_off::float r, total::float tot FROM purchase_orders WHERE id=$1", [po16.id])) === J({ s: 159, t: 28.62, r: 0.38, tot: 188 }));

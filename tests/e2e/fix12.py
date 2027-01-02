@@ -126,9 +126,10 @@ with sync_playwright() as p:
     wk = md.locator("tr", has_text="Fix Twelve").first.locator("td").all_inner_texts()
     check("Weekly sheet shows the leave and absent day for the worker", len(wk) >= 11 and wk[9].strip() == "1" and wk[10].strip() == "1", str(wk[8:12]))
     md.get_by_text("Monthly register", exact=True).click(); md.wait_for_load_state("networkidle"); md.wait_for_timeout(800)
+    md.locator("input[type=month]").first.fill(d0[:7]); md.wait_for_timeout(1000)   # the month of the test data (not today's)
     rowm = md.locator("tr", has_text="Fix Twelve")
     check("Monthly register has Leave and Absent columns", md.locator("th", has_text="Leave").count() >= 1 and md.locator("th", has_text="Absent").count() >= 1)
-    if d0[:7] == sql("SELECT to_char(current_date,'YYYY-MM')"):
+    if True:
         cells = rowm.locator("td").all_inner_texts()
         check("Worker shows 1 leave and 1 absent", "1" in cells and cells.count("1") >= 2, str(cells[-8:]))
     md.evaluate("document.querySelectorAll('main .overflow-x-auto').forEach(e => e.scrollLeft = 5000)"); md.wait_for_timeout(300)

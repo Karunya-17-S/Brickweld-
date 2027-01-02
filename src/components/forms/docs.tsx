@@ -105,7 +105,7 @@ export function POForm({ open, onClose, initial, fromIndent }: Base & { initial?
   const save = useAction(() => rpc<string>("save_purchase_order_gst", {
     p_id: initial?.id ?? null, p_header: { project_id: h.project_id, supplier_id: h.supplier_id, po_date: h.po_date, expected_date: h.expected_date, terms: h.terms, notes: h.notes, request_id: h.request_id,
       gst_type: gstType, round_off: h.ro_auto !== false ? "" : String(n(h.round_off)) },
-    p_items: items.filter(i => i.material_name && n(i.qty) > 0).map(i => ({ id: i.id ?? null, material_name: i.material_name, unit: i.unit, qty: n(i.qty), rate: n(i.rate), gst_percent: n(i.gst_percent) })),
+    p_items: items.filter(i => i.material_name && n(i.qty) > 0).map(i => ({ id: i.id ?? null, material_name: i.material_name, unit: i.unit, qty: n(i.qty), rate: n(i.rate), gst_percent: n(i.gst_percent), hsn: (i.hsn ?? "").trim() })),
   }), initial ? "Purchase order updated" : "Purchase order created");
   const ok = h.project_id && h.supplier_id && items.some(i => i.material_name && n(i.qty) > 0) && items.every(i => !i.material_name || n(i.rate) >= 0) && !roBad;
   const set = (i: number, k: string, v: string) => setItems(items.map((x, j) => j === i ? { ...x, [k]: v } : x));
@@ -122,12 +122,13 @@ export function POForm({ open, onClose, initial, fromIndent }: Base & { initial?
         <div className="overflow-x-auto rounded-lg border border-slate-200">
           <table className="w-full min-w-[760px]">
             <thead className="border-b border-slate-200 bg-slate-50"><tr>
-              <th className={th}>Item</th><th className={th + " w-28"}>Unit</th><th className={th + " w-24"}>Qty</th><th className={th + " w-32"}>Rate</th>
+              <th className={th}>Item</th><th className={th + " w-24"}>HSN</th><th className={th + " w-28"}>Unit</th><th className={th + " w-24"}>Qty</th><th className={th + " w-32"}>Rate</th>
               <th className={th + " w-24"}>GST %</th><th className={th + " w-32 text-right"}>Amount</th><th className="w-9" /></tr></thead>
             <tbody>
               {items.map((it, i) => (
                 <tr key={i} className="border-b border-slate-100">
-                  <td className="p-1.5"><MaterialInput id="po-mat" value={it.material_name ?? ""} onChange={v => set(i, "material_name", v)} onPick={m => setItems(items.map((x, j) => j === i ? { ...x, material_name: m.name, unit: m.unit } : x))} /></td>
+                  <td className="p-1.5"><MaterialInput id="po-mat" value={it.material_name ?? ""} onChange={v => set(i, "material_name", v)} onPick={m => setItems(items.map((x, j) => j === i ? { ...x, material_name: m.name, unit: m.unit, hsn: m.hsn || x.hsn || "" } : x))} /></td>
+                  <td className="p-1.5"><Input aria-label="HSN" value={it.hsn ?? ""} onChange={e => set(i, "hsn", e.target.value)} placeholder="HSN" /></td>
                   <td className="p-1.5"><UnitSelect value={it.unit ?? "nos"} onChange={v => set(i, "unit", v)} /></td>
                   <td className="p-1.5"><Input type="number" step="any" min="0" value={it.qty ?? ""} onChange={e => set(i, "qty", e.target.value)} className="text-right" /></td>
                   <td className="p-1.5"><MoneyInput value={it.rate ?? ""} onChange={v => set(i, "rate", v)} /></td>
@@ -282,7 +283,8 @@ export function GRNForm({ open, onClose, poId: poIdProp }: Base & { poId?: strin
           <Field label="Received on" required><Input type="date" value={h.grn_date ?? ""} onChange={e => setH({ ...h, grn_date: e.target.value })} /></Field>
           <Field label="Challan / DC no."><Input value={h.challan_no ?? ""} onChange={e => setH({ ...h, challan_no: e.target.value })} /></Field>
           <Field label="Vehicle no."><Input value={h.vehicle_no ?? ""} onChange={e => setH({ ...h, vehicle_no: e.target.value })} /></Field>
-          <Field label="Supplier bill no." hint="From the supplier's bill / invoice, if it came with the goods"><Input value={h.vendor_ref ?? ""} onChange={e => setH({ ...h, vendor_ref: e.target.value })} /></Field>
+          {fin ? <VendorRefField label="Supplier bill no." partyId={h.supplier_id} value={h.vendor_ref ?? ""} onChange={v => setH({ ...h, vendor_ref: v })} />
+            : <Field label="Supplier bill no." hint="From the supplier's bill / invoice, if it came with the goods"><Input value={h.vendor_ref ?? ""} onChange={e => setH({ ...h, vendor_ref: e.target.value })} /></Field>}
           {fin && <Field label="Bill due date"><Input type="date" value={h.due_date ?? ""} onChange={e => setH({ ...h, due_date: e.target.value })} /></Field>}
           <Field label="Notes" className={fin ? "col-span-2 md:col-span-3" : "col-span-2 md:col-span-4"}><Input value={h.notes ?? ""} onChange={e => setH({ ...h, notes: e.target.value })} /></Field>
         </div>
@@ -321,10 +323,25 @@ export function BillGrnForm({ open, onClose, grn }: Base & { grn: Row | null }) 
         <div className="grid grid-cols-3 gap-4">
           <Field label="Bill date"><Input type="date" value={h.bill_date ?? ""} onChange={e => setH({ ...h, bill_date: e.target.value })} /></Field>
           <Field label="Due date"><Input type="date" value={h.due_date ?? ""} onChange={e => setH({ ...h, due_date: e.target.value })} /></Field>
-          <Field label="Supplier bill no."><Input value={h.vendor_ref ?? ""} onChange={e => setH({ ...h, vendor_ref: e.target.value })} /></Field>
+          <VendorRefField label="Supplier bill no." partyId={grn?.supplier_id} value={h.vendor_ref ?? ""} onChange={v => setH({ ...h, vendor_ref: v })} />
         </div>
       </form>
     </Modal>
+  );
+}
+
+/** Supplier's bill / invoice no. — warns when blank (GSTR-2B matching needs it) and when the same no. is already on
+ *  another bill of the same supplier. A warning only: the bill can still be saved. */
+export function VendorRefField({ label, partyId, billId, value, onChange }: { label: string; partyId?: string; billId?: string; value: string; onChange: (v: string) => void }) {
+  const ref = value.trim();
+  const dup = useList("v_bill_balances", { select: "id,bill_no,vendor_ref,is_void", eq: { party_id: partyId, vendor_ref: ref || undefined }, enabled: !!partyId && !!ref });
+  const others = (dup.data ?? []).filter(b => b.id !== billId && !b.is_void);
+  return (
+    <Field label={label}>
+      <Input value={value} onChange={e => onChange(e.target.value)} className={others.length ? "border-red-400" : !ref ? "border-amber-300" : ""} />
+      {others.length > 0 ? <div className="mt-1 text-[11px] font-medium text-red-600" data-testid="vendor-ref-dup">Already on {others.map(b => b.bill_no).join(", ")} for this supplier — check before saving (GSTR-2B matching fails on a repeated no.).</div>
+        : !ref ? <div className="mt-1 text-[11px] text-amber-700" data-testid="vendor-ref-blank">Not entered — needed to match the supplier's GST invoice (GSTR-2B).</div> : null}
+    </Field>
   );
 }
 
@@ -376,7 +393,7 @@ export function BillForm({ open, onClose, initial, billType = "contractor", work
     p_id: initial?.id ?? null,
     p_header: { gst_type: gstType, bill_type: type, work_order_id: h.work_order_id || null, party_id: h.party_id || null, project_id: h.project_id || null, bill_date: h.bill_date, due_date: h.due_date || null, vendor_ref: h.vendor_ref || null, description: h.description || null, other_deductions: n(h.other_deductions),
       round_off: h.ro_auto !== false ? "" : String(n(h.round_off)) },
-    p_items: items.filter(i => i.description && n(i.qty) > 0).map(i => ({ description: i.description, unit: i.unit, qty: n(i.qty), rate: n(i.rate), gst_percent: n(i.gst_percent) })),
+    p_items: items.filter(i => i.description && n(i.qty) > 0).map(i => ({ description: i.description, unit: i.unit, qty: n(i.qty), rate: n(i.rate), gst_percent: n(i.gst_percent), hsn: (i.hsn ?? "").trim(), grn_item_id: i.grn_item_id ?? null })),
   }), initial ? "Bill updated" : "Bill saved");
   const ok = (type === "contractor" ? !!h.work_order_id : h.party_id && h.project_id) && items.some(i => i.description && n(i.qty) > 0) && net >= 0 && !roBad;
   const set = (i: number, k: string, v: string) => setItems(items.map((x, j) => j === i ? { ...x, [k]: v } : x));
@@ -406,11 +423,12 @@ export function BillForm({ open, onClose, initial, billType = "contractor", work
         )}
         <div className="overflow-x-auto rounded-lg border border-slate-200">
           <table className="w-full min-w-[680px]">
-            <thead className="border-b border-slate-200 bg-slate-50"><tr><th className={th}>Work / item</th><th className={th + " w-24"}>Unit</th><th className={th + " w-24"}>Qty</th><th className={th + " w-32"}>Rate</th><th className={th + " w-24"}>GST</th><th className={th + " w-32 text-right"}>Amount</th><th className="w-9" /></tr></thead>
+            <thead className="border-b border-slate-200 bg-slate-50"><tr><th className={th}>Work / item</th><th className={th + " w-24"}>{type === "contractor" ? "SAC" : "HSN"}</th><th className={th + " w-24"}>Unit</th><th className={th + " w-24"}>Qty</th><th className={th + " w-32"}>Rate</th><th className={th + " w-24"}>GST</th><th className={th + " w-32 text-right"}>Amount</th><th className="w-9" /></tr></thead>
             <tbody>
               {items.map((it, i) => (
                 <tr key={i} className="border-b border-slate-100">
                   <td className="p-1.5"><Input value={it.description ?? ""} onChange={e => set(i, "description", e.target.value)} placeholder={type === "contractor" ? "e.g. Centering — 1st floor slab" : "Item / service"} /></td>
+                  <td className="p-1.5"><Input aria-label="HSN" value={it.hsn ?? ""} onChange={e => set(i, "hsn", e.target.value)} placeholder={type === "contractor" ? "SAC" : "HSN"} /></td>
                   <td className="p-1.5"><UnitSelect value={it.unit ?? "nos"} onChange={v => set(i, "unit", v)} /></td>
                   <td className="p-1.5"><Input type="number" step="any" min="0" value={it.qty ?? ""} onChange={e => set(i, "qty", e.target.value)} className="text-right" /></td>
                   <td className="p-1.5"><MoneyInput value={it.rate ?? ""} onChange={v => set(i, "rate", v)} /></td>
@@ -442,7 +460,7 @@ export function BillForm({ open, onClose, initial, billType = "contractor", work
         <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
           <Field label="Bill date"><Input type="date" value={h.bill_date ?? ""} onChange={e => setH({ ...h, bill_date: e.target.value })} /></Field>
           <Field label="Due date"><Input type="date" value={h.due_date ?? ""} onChange={e => setH({ ...h, due_date: e.target.value })} /></Field>
-          <Field label={type === "contractor" ? "Contractor's bill no." : "Supplier invoice no."}><Input value={h.vendor_ref ?? ""} onChange={e => setH({ ...h, vendor_ref: e.target.value })} /></Field>
+          <VendorRefField label={type === "contractor" ? "Contractor's bill no." : "Supplier invoice no."} partyId={billParty} billId={initial?.id} value={h.vendor_ref ?? ""} onChange={v => setH({ ...h, vendor_ref: v })} />
           <Field label="Notes"><Input value={h.description ?? ""} onChange={e => setH({ ...h, description: e.target.value })} /></Field>
           <Field label="GST type" className="col-span-2"><GstTypeSelect value={gstType} onChange={v => { setGstType(v); setGstTouched(true); }} /></Field>
         </div>
